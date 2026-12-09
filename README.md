@@ -401,6 +401,8 @@ Windows chạy nền: log nằm trong `C:\VMMonitorAgent\data`, trạng thái xe
 | `12-agent-health.flux` | agent còn chạy không (đặt cảnh báo) | Table / Alert |
 | `13-vm-count.flux`, `14-vm-stopped-reporting.flux` | số VM, VM ngừng báo số liệu | Stat / Table |
 
+Giải thích **từng dòng** của một truy vấn (lọc theo vCenter, cluster, VM; đổi CPU sang RAM / mạng / disk; tạo ô chọn VM trong Grafana): xem [`flux/README.md` → Đọc hiểu từng dòng](flux/README.md#đọc-hiểu-từng-dòng-biểu-đồ-cpu-của-1-vm).
+
 Tên measurement, field và đơn vị: xem [`flux/README.md`](flux/README.md). Mỗi truy vấn lấy cả VMware lẫn Proxmox; cách tách ghi ở đầu từng file.
 
 ## 10. Giới hạn CPU / RAM
