@@ -1,0 +1,29 @@
+# Cách nhanh: sudo ./setup.sh → mục 2 (tự tạo service vm-monitor-influx-agent). File này để cài tay.
+# systemd: chạy Influx Agent trên Linux không dùng Docker.
+#   sudo mkdir -p /opt/vm-monitor-influx-agent && sudo cp collector/*.py /opt/vm-monitor-influx-agent/
+#   sudo cp influx-agent.example.json /opt/vm-monitor-influx-agent/influx-agent.json   (rồi sửa)
+#   sudo cp .env.influx.example /etc/vm-monitor-influx-agent.env && sudo chmod 600 /etc/vm-monitor-influx-agent.env (rồi điền)
+#   sudo python3 -m venv /opt/vm-monitor-influx-agent/venv && sudo /opt/vm-monitor-influx-agent/venv/bin/pip install pyvmomi
+#   sudo useradd --system --home /opt/vm-monitor-influx-agent vmagent && sudo mkdir -p /opt/vm-monitor-influx-agent/data && sudo chown vmagent /opt/vm-monitor-influx-agent/data
+#   sudo cp influx/vm-monitor-influx-agent.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now vm-monitor-influx-agent && journalctl -u vm-monitor-influx-agent -f
+[Unit]
+Description=VM Monitor Influx Agent (vCenter / Proxmox -> InfluxDB)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=vmagent
+WorkingDirectory=/opt/vm-monitor-influx-agent
+EnvironmentFile=/etc/vm-monitor-influx-agent.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/vm-monitor-influx-agent/venv/bin/python /opt/vm-monitor-influx-agent/influx_agent.py --config /opt/vm-monitor-influx-agent/influx-agent.json
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/vm-monitor-influx-agent/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

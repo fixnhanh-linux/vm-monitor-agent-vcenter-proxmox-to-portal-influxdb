@@ -1,0 +1,6 @@
+.env
+data/
+*.tar
+**/__pycache__
+influx-agent.json
+.env.influx

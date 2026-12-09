@@ -1,0 +1,27 @@
+# VM Monitor Influx Agent: vCenter / Proxmox -> InfluxDB, KHÔNG cần web admin.
+#   1. cp influx-agent.example.json influx-agent.json   (sửa InfluxDB + danh sách vCenter / Proxmox)
+#   2. cp .env.influx.example .env.influx               (điền INFLUX_TOKEN, VCENTER_PASSWORD_<SITE>)
+#   3. docker compose -f docker-compose.influx.yml run --rm influx-agent --test   (ghi thử 1 điểm)
+#   4. docker compose -f docker-compose.influx.yml up -d && docker compose -f docker-compose.influx.yml logs -f
+name: vm-monitor-influx-agent
+services:
+  influx-agent:
+    image: vm-monitor-agent:latest
+    build: .
+    container_name: vm-monitor-influx-agent
+    restart: unless-stopped
+    # giới hạn tài nguyên: đổi bằng INFLUX_AGENT_CPUS / INFLUX_AGENT_MEM trong file .env (setup.sh hỏi khi cài)
+    cpus: ${INFLUX_AGENT_CPUS:-1.0}
+    mem_limit: ${INFLUX_AGENT_MEM:-512m}
+    pids_limit: 200
+    env_file: .env.influx
+    environment:
+      COLLECTOR_LOG: /app/data/influx-agent.log
+    entrypoint: ["python", "/app/influx_agent.py", "--config", "/app/influx-agent.json"]
+    volumes:
+      - ./influx-agent.json:/app/influx-agent.json:ro
+      - ./data:/app/data          # influx-agent.log (xoay vòng 5 MB × 3)
+    # chỉ gọi RA: vCenter (443) / Proxmox (8006) và InfluxDB; không mở cổng nào vào trong
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

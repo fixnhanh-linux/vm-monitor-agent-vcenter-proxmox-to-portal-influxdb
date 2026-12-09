@@ -1,0 +1,30 @@
+{
+  "name": "influx-agent-site-a",
+  "influxdb": {
+    "url": "http://influxdb.example.local:8086",
+    "version": 2,
+    "org": "my-org",
+    "bucket": "vm-monitor",
+    "include": [],
+    "batchSeconds": 10,
+    "maxBufferLines": 200000,
+    "insecure": false,
+    "heartbeat": true
+  },
+  "vcenters": [
+    {
+      "type": "vmware",
+      "host": "vcenter.example.local",
+      "user": "monitor@vsphere.local",
+      "site": "site-a",
+      "include": ["*"],
+      "exclude": ["vCLS-*"]
+    },
+    {
+      "type": "proxmox",
+      "host": "pve1.example.local",
+      "user": "monitor@pve!portal",
+      "site": "site-b"
+    }
+  ]
+}

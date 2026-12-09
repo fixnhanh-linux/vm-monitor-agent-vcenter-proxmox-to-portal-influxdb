@@ -1,0 +1,5 @@
+.env
+data/
+*.tar
+influx-agent.json
+.env.influx
