@@ -390,6 +390,8 @@ Windows chạy nền: log nằm trong `C:\VMMonitorAgent\data`, trạng thái xe
 2. *Query language* = **Flux**. Điền URL, Organization, Token (token **đọc** là đủ), Default bucket = `vm-monitor`.
 3. Tạo dashboard → *Add visualization* → dán nội dung một file trong thư mục [`flux/`](flux/).
 
+👉 **Script copy sẵn** (mỗi script một khung, có nút Copy): [`flux/README.md` → Script copy sẵn](flux/README.md#script-copy-sẵn). Xem 1 VM thì chỉ sửa chữ `ten-vm`.
+
 | File | Cho biết | Loại panel |
 |---|---|---|
 | `01-vm-cpu.flux` … `04-vm-disk-io.flux` | CPU %, RAM %, mạng, Disk đọc / ghi từng VM | Time series |
