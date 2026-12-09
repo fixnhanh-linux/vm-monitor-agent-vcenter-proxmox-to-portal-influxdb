@@ -100,6 +100,10 @@ agent-docker/
 Chạy nền cần tải `pyvmomi` từ pypi.org lần đầu; máy không có internet thì dùng Docker với image nạp từ `vm-monitor-agent.tar`.
 Mật khẩu nhập ẩn, không hiện trên màn hình và không ghi vào log. Chạy lại menu để đổi cấu hình (Enter = giữ mật khẩu / token cũ).
 
+## Truy vấn Flux (Grafana / InfluxDB)
+
+Thư mục [`flux/`](flux/) có 14 truy vấn dùng ngay cho dữ liệu agent ghi vào InfluxDB: CPU, RAM, mạng, Disk I/O, dung lượng ổ và phân vùng, top 10 VM, uptime, host, datastore, agent còn chạy không, VM ngừng báo số liệu. Xem [`flux/README.md`](flux/README.md).
+
 ## Giới hạn tài nguyên (CPU / RAM)
 
 Menu cài đặt hỏi **CPU tối đa** và **RAM tối đa** (mặc định **1 CPU / 512 MB**) để agent không thể ăn hết máy khi có sự cố.
