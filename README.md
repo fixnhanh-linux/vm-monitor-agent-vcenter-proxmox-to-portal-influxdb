@@ -14,7 +14,7 @@ Không cài gì vào máy ảo. Agent đọc qua API của vCenter (cổng 443) 
 3. [Chuẩn bị](#3-chuẩn-bị)
 4. [Tải về](#4-tải-về)
 5. [Cài bằng menu](#5-cài-bằng-menu-khuyên-dùng)
-6. [Cài thủ công bằng Docker](#6-cài-thủ-công-bằng-docker)
+6. [Cài thủ công bằng Docker, build image](#6-cài-thủ-công-bằng-docker)
 7. [File cấu hình](#7-file-cấu-hình)
 8. [Kiểm tra agent chạy đúng](#8-kiểm-tra-agent-chạy-đúng)
 9. [Grafana + truy vấn Flux](#9-grafana--truy-vấn-flux)
@@ -286,16 +286,68 @@ docker compose -f docker-compose.influx.yml up -d
 docker compose -f docker-compose.influx.yml logs -f
 ```
 
-### Máy không có internet
+### Build image Docker
 
-1. Trên một máy Windows có internet và Docker, chạy `build-image.ps1`. Lệnh này tạo file `vm-monitor-agent.tar`.
-2. Mang file `.tar` sang máy không có internet, rồi nạp:
+Không phải build riêng: `docker compose up -d` (và menu cài đặt) **tự build** image `vm-monitor-agent:latest` từ `Dockerfile` trong thư mục này nếu máy chưa có. Image dùng chung cho cách A và cách B.
+
+Muốn build tay (vd sau khi `git pull` hoặc sửa mã), đứng trong thư mục repo, chạy:
 
 ```bash
-docker load -i vm-monitor-agent.tar
+docker build -t vm-monitor-agent:latest .
 ```
 
-Sau đó làm như trên.
+Rồi chạy lại container để dùng image mới, cách A:
+
+```bash
+docker compose up -d --force-recreate
+```
+
+Cách B:
+
+```bash
+docker compose -f docker-compose.influx.yml up -d --force-recreate
+```
+
+Kiểm tra image vừa build:
+
+```bash
+docker run --rm --entrypoint python vm-monitor-agent:latest /app/influx_agent.py --help
+```
+
+Image dựa trên `python:3.12-slim`, chỉ cài thêm `pyvmomi`, chạy bằng user không phải root (khoảng 200 MB). Lúc build cần mạng ra Docker Hub và pypi.org.
+
+### Máy không có internet
+
+Build trên máy có internet, xuất ra file `.tar`, mang sang máy không có internet rồi nạp vào.
+
+1. Trên máy có internet, build và xuất image.
+
+   - Linux, từng lệnh:
+
+     ```bash
+     docker build -t vm-monitor-agent:latest .
+     ```
+
+     ```bash
+     docker save -o vm-monitor-agent.tar vm-monitor-agent:latest
+     ```
+
+   - Windows: chạy `build-image.ps1`, script làm cả hai bước trên:
+
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\build-image.ps1
+     ```
+
+2. Chép sang máy không có internet: file `vm-monitor-agent.tar` và cả thư mục repo (hoặc file zip ở Releases).
+3. Trên máy đó, nạp image:
+
+   ```bash
+   docker load -i vm-monitor-agent.tar
+   ```
+
+4. Chạy menu `sudo ./setup.sh` và chọn Docker, hoặc làm như phần trên. Image đã có sẵn nên không cần mạng để build.
+
+Chạy bằng service (không dùng Docker) cần mạng ra pypi.org khi cài lần đầu để tải `pyvmomi`. Máy không có internet thì dùng Docker như trên.
 
 ## 7. File cấu hình
 
