@@ -19,6 +19,9 @@ Bí mật nên để trong biến môi trường, không ghi vào file:
   INFLUX_TOKEN (InfluxDB 2.x/3.x) hoặc INFLUX_PASSWORD (1.x)
   VCENTER_PASSWORD_<SITE> / VCENTER_PASSWORD: mật khẩu vCenter, hoặc Secret của API token Proxmox
   VCENTER_GUEST_PASSWORD_<SITE>: mật khẩu tài khoản trong VM khi bật guestOps (giống collector)
+
+Báo trạng thái về web admin (tuỳ chọn, không gửi số liệu VM): MONITOR_SERVER + MONITOR_TOKEN (API key collector),
+  MONITOR_INSECURE=1 nếu web admin dùng chứng chỉ tự ký. Agent hiện trong Cài đặt → vCenter → Collector.
 """
 
 import argparse
@@ -44,7 +47,7 @@ import vcenter_collector as vc  # noqa: E402  (đặt COLLECTOR_LOG trước khi
 from proxmox_collector import ProxmoxCollector  # noqa: E402
 
 log = vc.log
-VERSION = "1.0"
+VERSION = "1.1"
 
 
 # ---------- line protocol (giống lib/influx.js của portal) ----------
@@ -297,6 +300,50 @@ class ProxmoxToInflux(ProxmoxCollector):
         return {"accepted": len(body)}
 
 
+class PortalReporter:
+    """Mỗi 30 s báo trạng thái (agent sống, từng vCenter / Proxmox, InfluxDB) về web admin. Không gửi số liệu VM."""
+
+    KEYS = ("host", "label", "platform", "state", "message", "vms", "running", "hosts", "datastores", "lastCycle")
+
+    def __init__(self, url, token, name, sink, cols, target):
+        self.url, self.token, self.name, self.sink, self.cols, self.target = url.rstrip("/"), token, name, sink, cols, target
+        self.ok = None
+
+    def body(self):
+        st = self.sink.stats
+        return {"collector": self.name, "host": socket.gethostname(), "version": f"influx-agent {VERSION}", "mode": "influx",
+                "influx": {"target": self.target, "written": st.get("written", 0), "pending": len(self.sink.buf),
+                           "dropped": st.get("dropped", 0), "lastError": st.get("lastError") or ""},
+                "vcenters": [dict({k: c.status.get(k) for k in self.KEYS}, id="influx-" + str(c.cfg["host"]).lower())
+                             for c in self.cols]}
+
+    def send(self):
+        req = urllib.request.Request(self.url + "/api/v1/collector/status", data=json.dumps(self.body()).encode(), method="POST",
+                                     headers={"content-type": "application/json", "authorization": f"Bearer {self.token}"})
+        try:
+            with urllib.request.urlopen(req, context=vc.portal_ctx(), timeout=15) as r:
+                got = json.loads(r.read() or b"{}")
+            if self.ok is not True:
+                log("portal", f"Đã báo trạng thái về web admin {self.url} (collector '{got.get('collector', self.name)}')")
+            self.ok = True
+        except urllib.error.HTTPError as e:
+            if self.ok is not False:
+                log("portal", f"Web admin từ chối báo trạng thái: HTTP {e.code}" + (" — API key sai hoặc đã thu hồi" if e.code == 401 else ""))
+            self.ok = False
+        except Exception as e:
+            if self.ok is not False:
+                log("portal", f"Không báo được trạng thái về web admin: {type(e).__name__}: {e}")
+            self.ok = False
+
+
+def safe_target(ic):
+    u = urllib.parse.urlsplit(str(ic.get("url") or ""))
+    host = u.hostname or ""
+    if u.port:
+        host += f":{u.port}"
+    return f"{u.scheme}://{host} ({ic.get('org', '')}/{ic.get('bucket') or ic.get('database') or 'vm-monitor'})".replace(" (/", " (")
+
+
 def load(path):
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
@@ -353,8 +400,12 @@ def main():
     if not cols:
         sys.exit("Không có kết nối nào đủ thông tin để chạy")
 
-    target = "màn hình (dry-run)" if args.dry_run else f"{ic['url']} ({ic.get('org', '')}/{ic.get('bucket') or ic.get('database') or 'vm-monitor'})"
+    target = "màn hình (dry-run)" if args.dry_run else safe_target(ic)
     log("agent", f"Influx Agent {VERSION} '{name}': {len(cols)} kết nối -> {target}")
+    portal_url, portal_token = os.environ.get("MONITOR_SERVER", "").strip(), os.environ.get("MONITOR_TOKEN", "").strip()
+    reporter = PortalReporter(portal_url, portal_token, name, sink, cols, target) if portal_url and portal_token and not args.dry_run else None
+    if portal_url and not portal_token:
+        log("portal", "Có MONITOR_SERVER nhưng thiếu MONITOR_TOKEN (API key collector) — không báo trạng thái về web admin")
     threads = []
     for col in cols:
         th = threading.Thread(target=col.run, args=(args.once, False), daemon=True)
@@ -367,6 +418,8 @@ def main():
             th.join()
         sink.heartbeat([dict(col.status, platform=col.status["platform"]) for col in cols])
         ok = sink.flush()
+        if reporter:
+            reporter.send()
         if not args.dry_run:
             log("agent", f"Đã ghi {sink.stats['written']} dòng" + ("" if ok else f", lỗi: {sink.stats['lastError']}"))
         sys.exit(0 if ok else 1)
@@ -375,11 +428,14 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     flusher = threading.Thread(target=sink.loop, daemon=True)
     flusher.start()
-    last_hb, last_report = 0, time.time()
+    last_hb, last_report, last_portal = 0, time.time(), 0
     try:
         while True:
             time.sleep(5)
             now = time.time()
+            if reporter and now - last_portal >= 30:
+                last_portal = now
+                threading.Thread(target=reporter.send, daemon=True).start()
             if now - last_hb >= 60:
                 last_hb = now
                 sink.heartbeat([col.status for col in cols])

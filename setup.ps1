@@ -224,6 +224,25 @@ function Setup-Portal {
     Start-Sleep 6; Show-Logs portal 15
 }
 
+function Influx-Portal([string]$envf) {
+    $cur = Get-EnvValue $envf MONITOR_SERVER
+    if (-not (YesNo 'Báo trạng thái agent về web admin (hiện trong Cài đặt → vCenter → Collector)?' $(if ($cur) { 'y' } else { 'n' }))) {
+        Remove-EnvValue $envf MONITOR_SERVER; Remove-EnvValue $envf MONITOR_TOKEN; Remove-EnvValue $envf MONITOR_INSECURE; return
+    }
+    Write-Host '  Web admin → Cài đặt → vCenter → ＋ Thêm collector cho site ở xa → copy API key.'
+    $url = (Ask 'Địa chỉ web admin (vd https://monitor.example.com:3443)' $cur).TrimEnd('/')
+    if (-not $url) { Warn 'Thiếu địa chỉ - bỏ qua báo trạng thái'; return }
+    $old = Get-EnvValue $envf MONITOR_TOKEN
+    $key = if ($old) { Ask-Secret 'API key collector (Enter = giữ key cũ)' -AllowEmpty } else { Ask-Secret 'API key collector' }
+    if (-not $key) { $key = $old }
+    $ins = $false
+    if ($url -like 'https:*') { $ins = YesNo 'Web admin dùng chứng chỉ tự ký (bỏ kiểm tra HTTPS)?' $(if ((Get-EnvValue $envf MONITOR_INSECURE) -eq '1') { 'y' } else { 'n' }) }
+    if (-not (Test-Portal $url $key $ins)) { if (-not (YesNo 'Vẫn lưu?' 'n')) { return } }
+    Set-EnvValue $envf MONITOR_SERVER $url
+    Set-EnvValue $envf MONITOR_TOKEN $key
+    Set-EnvValue $envf MONITOR_INSECURE ($(if ($ins) { '1' } else { '0' }))
+}
+
 # ---------- 2. ghi thẳng InfluxDB ----------
 function Setup-Influx {
     Write-Host ''
@@ -262,6 +281,7 @@ function Setup-Influx {
     $ic.heartbeat = $true
     $name = Ask 'Tên agent (tag agent trong vm_agent)' $(if ($cfg.name) { $cfg.name } else { $env:COMPUTERNAME })
     Ask-Limits influx $mode
+    Influx-Portal $envf
     if (-not (Get-EnvValue $envf TZ)) { Set-EnvValue $envf TZ 'Asia/Ho_Chi_Minh' }
     $out = [pscustomobject]([ordered]@{ name = $name; influxdb = [pscustomobject]$ic; vcenters = @($cfg.vcenters | Where-Object { $_ }) })
     Save-Cfg $out

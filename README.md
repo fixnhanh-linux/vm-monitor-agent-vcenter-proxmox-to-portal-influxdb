@@ -54,6 +54,7 @@ Proxmox đi đúng 2 đường trên, chỉ khác cổng **8006** và đăng nh�
 | Khai báo vCenter / Proxmox | Trên web admin (*Cài đặt → vCenter*) | Bằng menu trên máy agent (file `influx-agent.json`) |
 | Xác thực | API key vai trò `collector` | Token InfluxDB (2.x) hoặc user / mật khẩu (1.x) |
 | Cảnh báo, báo cáo, web khách | Có (trên web admin) | Không, tự làm bằng Grafana |
+| Hiện trên web admin | Có, kèm số liệu VM | Tuỳ chọn: chỉ **trạng thái** agent (xem [Influx Agent ở web admin](#influx-agent-ở-web-admin)) |
 | Service / container | `vm-monitor-collector` | `vm-monitor-influx-agent` |
 
 Có thể chạy **cả hai** trên cùng một máy.
@@ -189,13 +190,14 @@ Màn hình menu:
    - Phiên bản 2: URL, org, bucket, token.
    - Phiên bản 1: URL, database, user, mật khẩu.
 3. Nhập tên agent và giới hạn CPU / RAM.
-4. Menu ghi thử 1 điểm vào InfluxDB. Báo ✔ là kết nối đúng.
-5. Thêm vCenter / Proxmox đầu tiên:
+4. (Tuỳ chọn) **Báo trạng thái về web admin**: trả lời `y`, nhập địa chỉ web admin và API key collector. Menu kiểm tra key ngay. Xem [Influx Agent ở web admin](#influx-agent-ở-web-admin).
+5. Menu ghi thử 1 điểm vào InfluxDB. Báo ✔ là kết nối đúng.
+6. Thêm vCenter / Proxmox đầu tiên:
    - Loại: `1` = vCenter, `2` = Proxmox.
    - Địa chỉ, cổng.
    - User: `monitor@vsphere.local` (vCenter) hoặc `monitor@pve!portal` (Proxmox).
    - Tên site, mật khẩu hoặc Secret.
-6. Agent chạy. Thêm vCenter / Proxmox khác bằng **mục 3**.
+7. Agent chạy. Thêm vCenter / Proxmox khác bằng **mục 3**.
 
 Lưu ý:
 - Mật khẩu và token nhập ẩn, không hiện trên màn hình và không ghi vào log.
@@ -210,6 +212,25 @@ Lưu ý:
 | Cấu hình + mật khẩu | `/etc/vm-monitor-agent` (`*.env` quyền 600) | `C:\VMMonitorAgent\*.env` (chỉ SYSTEM + Administrators) |
 | Log | `journalctl -u <service>`, `/var/lib/vm-monitor-agent` | `C:\VMMonitorAgent\data` |
 | Chạy bằng Docker | `.env`, `.env.influx`, `influx-agent.json` nằm cạnh `setup.sh` | như Linux |
+
+### Influx Agent ở web admin
+
+Influx Agent (cách B) có thể **báo trạng thái** về web admin, để một web admin theo dõi được mọi agent, kể cả agent chỉ ghi InfluxDB.
+
+- **Bật:** chạy menu mục 2, trả lời `y` ở câu *Báo trạng thái agent về web admin*. Hoặc tự thêm 3 dòng vào `.env.influx` rồi khởi động lại agent:
+  ```
+  MONITOR_SERVER=https://monitor.example.com:3443
+  MONITOR_TOKEN=api-key-collector
+  MONITOR_INSECURE=0
+  ```
+- **API key:** web admin → *Cài đặt → vCenter → ＋ Thêm collector cho site ở xa*. Tên collector trên web chính là tên API key.
+- **Web admin hiện** (*Cài đặt → vCenter → Collector*):
+  - nhãn **Influx Agent**, trạng thái *Đang chạy* / *Mất kết nối* (quá 60 giây không báo), tên máy, IP;
+  - InfluxDB đang ghi vào, số dòng đã ghi, số dòng chờ gửi, lỗi InfluxDB nếu có;
+  - từng vCenter / Proxmox: đang chạy hay lỗi (sai mật khẩu, không kết nối được…), số VM.
+- **Không gửi số liệu VM** về web. VM của Influx Agent không hiện trong danh sách VM, cảnh báo, báo cáo của web admin. Muốn có những thứ đó thì dùng cách A.
+- vCenter / Proxmox vẫn khai báo **trên máy agent** (menu mục 3 / 4), không khai báo trên web.
+- Agent báo mỗi 30 giây. Cần web admin **v1.2.9 trở lên**; bản cũ hơn chỉ hiện collector đang chạy, không có chi tiết.
 
 ## 6. Cài thủ công bằng Docker
 
@@ -366,6 +387,7 @@ TZ=Asia/Ho_Chi_Minh
 - Mỗi dòng có dạng `TÊN=giá trị`, **sát lề trái, không thụt dòng**, không có dấu cách quanh `=`.
 - Tên biến mật khẩu là `VCENTER_PASSWORD_` + tên site **viết hoa**; ký tự không phải chữ hoặc số đổi thành `_`. Ví dụ site `site-a` dùng biến `VCENTER_PASSWORD_SITE_A`.
 - InfluxDB 1.x thì dùng `INFLUX_USERNAME` + `INFLUX_PASSWORD` thay cho `INFLUX_TOKEN`.
+- (Tuỳ chọn) `MONITOR_SERVER`, `MONITOR_TOKEN`, `MONITOR_INSECURE`: báo trạng thái về web admin, xem [Influx Agent ở web admin](#influx-agent-ở-web-admin).
 
 ### `docker-compose*.yml`
 

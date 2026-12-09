@@ -244,6 +244,24 @@ check_portal() {  # url key insecure
   esac
 }
 
+influx_portal() {  # tuỳ chọn: Influx Agent báo trạng thái về web admin (không gửi số liệu VM)
+  local envf="$1" cur purl="" pkey="" pins=0 def=n
+  cur="$(getenv "$envf" MONITOR_SERVER)"; [ -n "$cur" ] && def=y
+  if ! yesno "Báo trạng thái agent về web admin (hiện trong Cài đặt → vCenter → Collector)?" "$def"; then
+    delenv "$envf" MONITOR_SERVER; delenv "$envf" MONITOR_TOKEN; delenv "$envf" MONITOR_INSECURE; return 0
+  fi
+  echo "  Web admin → Cài đặt → vCenter → ＋ Thêm collector cho site ở xa → copy API key."
+  ask purl "Địa chỉ web admin (vd https://monitor.example.com:3443)" "$cur"; purl="${purl%/}"
+  [ -n "$purl" ] || { warn "Thiếu địa chỉ — bỏ qua báo trạng thái"; return 0; }
+  if [ -n "$(getenv "$envf" MONITOR_TOKEN)" ]; then ask_secret pkey "API key collector (Enter = giữ key cũ)" 1 || return 0
+  else ask_secret pkey "API key collector" || return 0; fi
+  [ -n "$pkey" ] || pkey="$(getenv "$envf" MONITOR_TOKEN)"
+  case "$purl" in https:*) local d2=n; [ "$(getenv "$envf" MONITOR_INSECURE)" = 1 ] && d2=y
+    yesno "Web admin dùng chứng chỉ tự ký (bỏ kiểm tra HTTPS)?" "$d2" && pins=1 ;; esac
+  check_portal "$purl" "$pkey" "$pins" || yesno "Vẫn lưu?" n || return 0
+  setenv "$envf" MONITOR_SERVER "$purl"; setenv "$envf" MONITOR_TOKEN "$pkey"; setenv "$envf" MONITOR_INSECURE "$pins"
+}
+
 # ---------- 2. agent ghi thẳng InfluxDB ----------
 setup_influx() {
   echo; echo "${B}Influx Agent${N}: đọc vCenter / Proxmox rồi ghi thẳng InfluxDB (vsphere_* / proxmox_*), không cần web admin."
@@ -273,6 +291,7 @@ setup_influx() {
   case "$url" in https:*) yesno "InfluxDB dùng chứng chỉ tự ký (bỏ kiểm tra HTTPS)?" n && ins=1 ;; esac
   ask name "Tên agent (tag agent trong vm_agent)" "$(hostname)"
   ask_limits influx "$mode"
+  influx_portal "$envf"
   [ -n "$(getenv "$envf" TZ)" ] || setenv "$envf" TZ "Asia/Ho_Chi_Minh"
   pyrun "$(dirname "$cfg")" init "$cfg" "$name" "$url" "$ver" "$org" "$bucket" "$db" "$user" "$ins" <<<"$JSON_TOOL" || return
   fix_perms
