@@ -51,10 +51,10 @@ Proxmox đi đúng 2 đường trên, chỉ khác cổng **8006** và đăng nh�
 | | **A — Gửi về web admin** | **B — Ghi thẳng InfluxDB** |
 |---|---|---|
 | Khi nào dùng | Đã có web admin VM Monitor | Chỉ cần số liệu trong InfluxDB / Grafana |
-| Khai báo vCenter / Proxmox | Trên web admin (*Cài đặt → vCenter*) | Bằng menu trên máy agent (file `influx-agent.json`) |
+| Khai báo vCenter / Proxmox | Trên web admin (*Cài đặt → vCenter*) | Bằng menu trên máy agent (file `influx-agent.json`), hoặc trên web admin nếu agent kết nối web |
 | Xác thực | API key vai trò `collector` | Token InfluxDB (2.x) hoặc user / mật khẩu (1.x) |
 | Cảnh báo, báo cáo, web khách | Có (trên web admin) | Không, tự làm bằng Grafana |
-| Hiện trên web admin | Có, kèm số liệu VM | Tuỳ chọn: chỉ **trạng thái** agent (xem [Influx Agent ở web admin](#influx-agent-ở-web-admin)) |
+| Hiện trên web admin | Có, kèm số liệu VM | Tuỳ chọn: trạng thái agent + quản lý vCenter / Proxmox trên web, số liệu VM vẫn chỉ ở InfluxDB (xem [Influx Agent ở web admin](#influx-agent-ở-web-admin)) |
 | Service / container | `vm-monitor-collector` | `vm-monitor-influx-agent` |
 
 Có thể chạy **cả hai** trên cùng một máy.
@@ -190,9 +190,9 @@ Màn hình menu:
    - Phiên bản 2: URL, org, bucket, token.
    - Phiên bản 1: URL, database, user, mật khẩu.
 3. Nhập tên agent và giới hạn CPU / RAM.
-4. (Tuỳ chọn) **Báo trạng thái về web admin**: trả lời `y`, nhập địa chỉ web admin và API key collector. Menu kiểm tra key ngay. Xem [Influx Agent ở web admin](#influx-agent-ở-web-admin).
+4. (Tuỳ chọn) **Kết nối web admin**: trả lời `y`, nhập địa chỉ web admin và API key collector. Menu kiểm tra key ngay. Agent sẽ báo trạng thái và nhận vCenter / Proxmox giao trên web. Xem [Influx Agent ở web admin](#influx-agent-ở-web-admin).
 5. Menu ghi thử 1 điểm vào InfluxDB. Báo ✔ là kết nối đúng.
-6. Thêm vCenter / Proxmox đầu tiên:
+6. Thêm vCenter / Proxmox đầu tiên (đã kết nối web thì tuỳ chọn, có thể khai báo trên web thay vì ở đây):
    - Loại: `1` = vCenter, `2` = Proxmox.
    - Địa chỉ, cổng.
    - User: `monitor@vsphere.local` (vCenter) hoặc `monitor@pve!portal` (Proxmox).
@@ -215,22 +215,62 @@ Lưu ý:
 
 ### Influx Agent ở web admin
 
-Influx Agent (cách B) có thể **báo trạng thái** về web admin, để một web admin theo dõi được mọi agent, kể cả agent chỉ ghi InfluxDB.
+Influx Agent (cách B) có thể **kết nối web admin** bằng API key collector. Khi đó một web admin quản lý được **mọi agent**, kể cả agent chỉ ghi InfluxDB:
 
-- **Bật:** chạy menu mục 2, trả lời `y` ở câu *Báo trạng thái agent về web admin*. Hoặc tự thêm 3 dòng vào `.env.influx` rồi khởi động lại agent:
-  ```
-  MONITOR_SERVER=https://monitor.example.com:3443
-  MONITOR_TOKEN=api-key-collector
-  MONITOR_INSECURE=0
-  ```
-- **API key:** web admin → *Cài đặt → vCenter → ＋ Thêm collector cho site ở xa*. Tên collector trên web chính là tên API key.
-- **Web admin hiện** (*Cài đặt → vCenter → Collector*):
-  - nhãn **Influx Agent**, trạng thái *Đang chạy* / *Mất kết nối* (quá 60 giây không báo), tên máy, IP;
-  - InfluxDB đang ghi vào, số dòng đã ghi, số dòng chờ gửi, lỗi InfluxDB nếu có;
-  - từng vCenter / Proxmox: đang chạy hay lỗi (sai mật khẩu, không kết nối được…), số VM.
-- **Không gửi số liệu VM** về web. VM của Influx Agent không hiện trong danh sách VM, cảnh báo, báo cáo của web admin. Muốn có những thứ đó thì dùng cách A.
-- vCenter / Proxmox vẫn khai báo **trên máy agent** (menu mục 3 / 4), không khai báo trên web.
-- Agent báo mỗi 30 giây. Cần web admin **v1.2.9 trở lên**; bản cũ hơn chỉ hiện collector đang chạy, không có chi tiết.
+| | Influx Agent không kết nối web | Influx Agent kết nối web |
+|---|---|---|
+| Khai báo vCenter / Proxmox | menu mục 3 / 4 trên máy agent | **trên web admin** (Chạy bởi collector = API key này), và / hoặc menu mục 3 / 4 |
+| Thêm / sửa / tắt / xoá, đổi mật khẩu, đổi site | trên máy agent | **trên web**, agent làm theo trong 30 giây |
+| Theo dõi trạng thái agent | log, `vm_agent` trong InfluxDB | thêm bảng *Collector* trên web |
+| Số liệu VM | InfluxDB | vẫn **chỉ InfluxDB** (không hiện trong danh sách VM của web) |
+
+**Bật:** menu mục 2, trả lời `y` ở câu *Báo trạng thái agent về web admin*, nhập địa chỉ web admin và API key. Menu kiểm tra key ngay. Khi đã kết nối web, menu không bắt khai báo vCenter trên máy agent nữa. Hoặc tự thêm vào `.env.influx` rồi khởi động lại agent:
+
+```
+MONITOR_SERVER=https://monitor.example.com:3443
+MONITOR_TOKEN=api-key-collector
+MONITOR_INSECURE=0
+```
+
+**Giao vCenter / Proxmox cho Influx Agent trên web:**
+1. Web admin → *Cài đặt → vCenter → ＋ Thêm vCenter / host ESXi / Proxmox*.
+2. **Chạy bởi collector** = collector của Influx Agent (danh sách ghi rõ *Influx Agent — số liệu vào InfluxDB*).
+3. Điền địa chỉ, tài khoản, mật khẩu, site → Lưu. Khoảng 30 giây sau agent nhận và bắt đầu ghi InfluxDB với tag `site` đúng tên vừa đặt.
+
+Trên web, mỗi vCenter / Proxmox đó hiện trạng thái (đang chạy, lỗi, số VM, lần cập nhật) kèm nhãn **Influx Agent → InfluxDB**. Bảng *Collector* hiện agent (đang chạy / mất kết nối, máy, IP), InfluxDB đang ghi (đã ghi, chờ gửi, lỗi) và các vCenter khai báo trên máy agent.
+
+Lưu ý:
+- Cần web admin **v1.2.11 trở lên** để nhận vCenter từ web (v1.2.9–v1.2.10 chỉ hiện trạng thái).
+- Không muốn nhận vCenter từ web mà chỉ báo trạng thái: thêm `INFLUX_AGENT_WEB_CONFIG=0` vào `.env.influx`.
+- Một vCenter chỉ nên khai báo **một nơi** (web hoặc máy agent), tránh bị đọc 2 lần.
+- Mật khẩu vCenter đi từ web xuống agent, nên địa chỉ web admin phải là **HTTPS** nếu đi qua internet.
+
+### Agent ở mạng nội bộ, web admin public
+
+Agent dùng IP nội bộ (sau NAT / router) vẫn đẩy được lên web admin có địa chỉ public: agent **chỉ gọi ra**, web admin không bao giờ kết nối vào agent, nên **không mở port nào ở site**.
+
+```
+  SITE (IP nội bộ, sau NAT)                    WEB ADMIN (public, HTTPS)
+  vCenter / Proxmox ◄── Agent 192.168.x.x ──────► https://monitor.example.com
+                          ├ mỗi 30s: hỏi danh sách vCenter + mật khẩu
+                          ├ mỗi 20s: gửi số liệu (cách A)
+                          └ mỗi 30s: báo trạng thái
+```
+
+1. **Web admin:** chạy HTTPS (HTTPS có sẵn ở cổng 3443, hoặc nginx / Caddy ở 443); firewall server cho vào cổng đó (biết IP public các site thì chỉ cho các IP đó); có tài khoản admin + 2FA.
+2. **Kiểm tra từ máy agent** (thay địa chỉ và key):
+
+   ```bash
+   curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer <API key>" https://monitor.example.com:3443/api/v1/collector/config
+   ```
+
+   `200` = thông · `401` = mạng thông nhưng sai key · `000` = không tới được (sai địa chỉ / cổng, site chặn chiều ra, hoặc chứng chỉ tự ký: thử thêm `-k`).
+3. **Cài agent bằng menu**, nhập địa chỉ public đó. Chứng chỉ tự ký thì trả lời `y` ở câu *bỏ kiểm tra HTTPS*.
+4. Trên web, bảng *Collector* hiện agent **Đang chạy**; cột IP là IP public của site (sau NAT), không phải IP nội bộ của agent — bình thường.
+
+Không có IP public: dùng Cloudflare Tunnel trên server web admin (`monitor.ten-mien.com` → `http://localhost:3000`), VPN site-to-site, hoặc Tailscale / WireGuard; agent dùng địa chỉ tương ứng. Không mở cổng 3000 bằng HTTP ra internet.
+
+Agent chỉ dùng 4 đường dẫn: `/api/v1/collector/config`, `/api/v1/collector/status`, `/api/v1/report`, `/api/v1/hosts/report`. Có thể cho reverse proxy chỉ mở các đường dẫn này ra internet, còn trang quản trị chỉ truy cập qua mạng nội bộ / VPN.
 
 ## 6. Cài thủ công bằng Docker
 
@@ -439,7 +479,7 @@ TZ=Asia/Ho_Chi_Minh
 - Mỗi dòng có dạng `TÊN=giá trị`, **sát lề trái, không thụt dòng**, không có dấu cách quanh `=`.
 - Tên biến mật khẩu là `VCENTER_PASSWORD_` + tên site **viết hoa**; ký tự không phải chữ hoặc số đổi thành `_`. Ví dụ site `site-a` dùng biến `VCENTER_PASSWORD_SITE_A`.
 - InfluxDB 1.x thì dùng `INFLUX_USERNAME` + `INFLUX_PASSWORD` thay cho `INFLUX_TOKEN`.
-- (Tuỳ chọn) `MONITOR_SERVER`, `MONITOR_TOKEN`, `MONITOR_INSECURE`: báo trạng thái về web admin, xem [Influx Agent ở web admin](#influx-agent-ở-web-admin).
+- (Tuỳ chọn) `MONITOR_SERVER`, `MONITOR_TOKEN`, `MONITOR_INSECURE`: kết nối web admin (báo trạng thái, nhận vCenter / Proxmox từ web); `INFLUX_AGENT_WEB_CONFIG=0` = chỉ báo trạng thái. Xem [Influx Agent ở web admin](#influx-agent-ở-web-admin).
 
 ### `docker-compose*.yml`
 

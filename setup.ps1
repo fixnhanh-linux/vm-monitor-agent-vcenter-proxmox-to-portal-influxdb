@@ -288,9 +288,13 @@ function Setup-Influx {
     Ok "Đã lưu $(Influx-Cfg)"
     if (-not (Test-Influx)) { if (-not (YesNo 'Ghi thử lỗi - vẫn tiếp tục?' 'n')) { return } }
     if (@((Read-Cfg).vcenters | Where-Object { $_ }).Count -eq 0) {
-        Write-Host 'Thêm vCenter / Proxmox đầu tiên:'
-        Add-Conn -NoRestart
-        while (YesNo 'Thêm kết nối khác?' 'n') { Add-Conn -NoRestart }
+        $web = Get-EnvValue $envf MONITOR_SERVER
+        if ($web) { Write-Host 'vCenter / Proxmox có thể khai báo trên web admin (Chạy bởi collector = API key này) hoặc thêm trên máy agent.' }
+        if (-not $web -or (YesNo 'Thêm vCenter / Proxmox trên máy agent ngay bây giờ?' 'n')) {
+            if (-not $web) { Write-Host 'Thêm vCenter / Proxmox đầu tiên:' }
+            Add-Conn -NoRestart
+            while (YesNo 'Thêm kết nối khác?' 'n') { Add-Conn -NoRestart }
+        }
     }
     Start-Influx
 }
@@ -318,7 +322,10 @@ function Test-Influx {
     return $LASTEXITCODE -eq 0
 }
 function Start-Influx {
-    if (@((Read-Cfg).vcenters | Where-Object { $_ }).Count -eq 0) { Warn 'Chưa có vCenter / Proxmox nào - thêm bằng mục 3 rồi agent sẽ chạy'; return }
+    if (@((Read-Cfg).vcenters | Where-Object { $_ }).Count -eq 0) {
+        if (-not (Get-EnvValue (Influx-Env) MONITOR_SERVER)) { Warn 'Chưa có vCenter / Proxmox nào - thêm bằng mục 3 (hoặc kết nối web admin ở mục 2) rồi agent sẽ chạy'; return }
+        Write-Host 'Chưa có vCenter / Proxmox trên máy agent - agent sẽ nhận các vCenter / Proxmox giao trên web admin.'
+    }
     Start-Agent influx
     Ok "Influx Agent đang chạy ($(Mode-Of influx))"
     Start-Sleep 8; Show-Logs influx 12

@@ -668,11 +668,14 @@ class Manager:
                 del self.running[vid]
         for vid, c in wanted.items():
             if vid not in self.running:
-                col = make_collector(c)
+                col = self.make(c)
                 th = threading.Thread(target=col.run, daemon=True)
                 th.start()
                 self.running[vid] = (col, th, self.signature(c))
                 log(col.label, f"Bắt đầu theo dõi {'Proxmox' if c.get('type') == 'proxmox' else 'vCenter'} {c['host']}")
+
+    def make(self, c):
+        return make_collector(c)
 
     def statuses(self):
         out = [col.status for col, th, _ in self.running.values()]

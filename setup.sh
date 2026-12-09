@@ -298,9 +298,17 @@ setup_influx() {
   ok "Đã lưu $cfg"
   influx_test || { yesno "Ghi thử lỗi — vẫn tiếp tục?" n || return; }
   if [ "$(pyrun "$(dirname "$cfg")" count "$cfg" <<<"$JSON_TOOL")" = 0 ]; then
-    echo "Thêm vCenter / Proxmox đầu tiên:"
-    add_conn norestart || true
-    while yesno "Thêm kết nối khác?" n; do add_conn norestart || true; done
+    if [ -n "$(getenv "$envf" MONITOR_SERVER)" ]; then
+      echo "vCenter / Proxmox có thể khai báo trên web admin (Chạy bởi collector = API key này) hoặc thêm trên máy agent."
+      if yesno "Thêm vCenter / Proxmox trên máy agent ngay bây giờ?" n; then
+        add_conn norestart || true
+        while yesno "Thêm kết nối khác?" n; do add_conn norestart || true; done
+      fi
+    else
+      echo "Thêm vCenter / Proxmox đầu tiên:"
+      add_conn norestart || true
+      while yesno "Thêm kết nối khác?" n; do add_conn norestart || true; done
+    fi
   fi
   influx_start
 }
@@ -314,7 +322,10 @@ influx_test() {
 }
 influx_start() {
   if [ "$(pyrun "$(dirname "$(influx_cfg)")" count "$(influx_cfg)" <<<"$JSON_TOOL")" = 0 ]; then
-    warn "Chưa có vCenter / Proxmox nào — thêm bằng mục 3 rồi agent sẽ chạy"; return
+    if [ -z "$(getenv "$(influx_env)" MONITOR_SERVER)" ]; then
+      warn "Chưa có vCenter / Proxmox nào — thêm bằng mục 3 (hoặc kết nối web admin ở mục 2) rồi agent sẽ chạy"; return
+    fi
+    echo "Chưa có vCenter / Proxmox trên máy agent — agent sẽ nhận các vCenter / Proxmox giao trên web admin."
   fi
   if [ "$(mode_of influx)" = docker ]; then
     install -d -o 10001 -m 755 "$HERE/data"
