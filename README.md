@@ -3,73 +3,164 @@
 **Agent lấy số liệu CPU, RAM, Disk, mạng, Disk I/O của máy ảo từ VMware vCenter và Proxmox VE**, rồi:
 
 - **gửi về web admin VM Monitor** (portal), hoặc
-- **ghi thẳng vào InfluxDB** (định dạng Telegraf vSphere: `vsphere_*` / `proxmox_*`), không cần web admin, dùng ngay với Grafana.
+- **ghi thẳng vào InfluxDB** (định dạng Telegraf vSphere: `vsphere_*` / `proxmox_*`) để vẽ bằng Grafana, không cần web admin.
 
-Không cài gì vào máy ảo: agent đọc qua API của vCenter (cổng 443) / Proxmox (cổng 8006) bằng tài khoản **chỉ đọc**, chỉ **gọi ra**, không mở cổng nào vào trong.
+Không cài gì vào máy ảo. Agent đọc qua API của vCenter (cổng 443) / Proxmox (cổng 8006) bằng tài khoản **chỉ đọc**. Agent chỉ **gọi ra**, không mở cổng nào để bên ngoài gọi vào.
 
-## Cài nhanh
+## Mục lục
 
-Tải [`vm-monitor-agent-vcenter-proxmox-to-portal-influxdb.zip`](../../releases/latest) ở trang Releases, giải nén rồi chạy menu:
-
-| Máy | Lệnh |
-|---|---|
-| Linux | `sudo ./setup.sh` |
-| Windows (PowerShell *Run as Administrator*) | `powershell -ExecutionPolicy Bypass -File .\setup.ps1` |
-
-Menu hỏi từng bước (địa chỉ, tài khoản, mật khẩu nhập ẩn), kiểm tra kết nối, cho chọn chạy bằng **Docker** hoặc **service** (systemd / Task Scheduler), giới hạn **CPU / RAM**, rồi chạy luôn.
-
-| Cần | |
-|---|---|
-| Đọc vCenter | tài khoản vCenter vai trò *Read-only* (vd `monitor@vsphere.local`) |
-| Đọc Proxmox | API token, role *PVEAuditor* ở path `/` (vd `monitor@pve!portal`) |
-| Chạy bằng Docker | Docker + `docker compose` |
-| Chạy bằng service | Python 3.10+ (Linux: `python3-venv`), mạng ra pypi.org lần đầu để cài `pyvmomi` |
+1. [Sơ đồ hoạt động](#1-sơ-đồ-hoạt-động)
+2. [Chọn cách dùng](#2-chọn-cách-dùng)
+3. [Chuẩn bị](#3-chuẩn-bị)
+4. [Tải về](#4-tải-về)
+5. [Cài bằng menu](#5-cài-bằng-menu-khuyên-dùng)
+6. [Cài thủ công bằng Docker](#6-cài-thủ-công-bằng-docker)
+7. [File cấu hình](#7-file-cấu-hình)
+8. [Kiểm tra agent chạy đúng](#8-kiểm-tra-agent-chạy-đúng)
+9. [Grafana + truy vấn Flux](#9-grafana--truy-vấn-flux)
+10. [Giới hạn CPU / RAM](#10-giới-hạn-cpu--ram)
+11. [Cập nhật, gỡ cài đặt](#11-cập-nhật-gỡ-cài-đặt)
+12. [Xử lý lỗi thường gặp](#12-xử-lý-lỗi-thường-gặp)
+13. [Cấu trúc mã nguồn](#13-cấu-trúc-mã-nguồn)
+14. [Bảo mật](#14-bảo-mật)
 
 ---
 
-# Chi tiết
+## 1. Sơ đồ hoạt động
 
-Agent đặt **trong mạng của mỗi site**: đọc số liệu VM / host ESXi / datastore từ **vCenter** của site (API VMware, cổng 443 — không cài gì vào VM) rồi gửi về **web admin**. Agent chỉ **gọi ra**, không mở cổng nào vào site.
+Mỗi vCenter / Proxmox có **2 đường đi** của dữ liệu, tuỳ cách dùng.
 
-Danh sách vCenter, mật khẩu vCenter, Guest Operations… khai báo trên web admin (*Cài đặt → vCenter*); agent tự lấy về mỗi 30 giây bằng API key — thêm / đổi vCenter không phải sửa gì trên máy agent.
+**Cách A: vCenter → Agent → Web admin**
 
-## Mã nguồn
+![vCenter → Agent → Web admin](docs/so-do-1-vcenter-web-admin.png)
 
+**Cách B: vCenter → Agent → InfluxDB → Grafana** (không cần web admin)
+
+![vCenter → Agent → InfluxDB → Grafana](docs/so-do-2-vcenter-influxdb.png)
+
+Proxmox đi đúng 2 đường trên, chỉ khác cổng **8006** và đăng nhập bằng **API token**. Một agent đọc được nhiều vCenter và Proxmox cùng lúc. File gốc để sửa sơ đồ (draw.io): [`docs/so-do-1-vcenter.drawio`](docs/so-do-1-vcenter.drawio).
+
+| Bước | Ai gọi ai | Cổng | Bao lâu một lần |
+|---|---|---|---|
+| Lấy cấu hình | Agent → web admin (cách A) hoặc đọc file trên máy (cách B) | cổng của web admin | 30 giây |
+| Đọc số liệu | Agent → vCenter / Proxmox | 443 / 8006 | 20 giây |
+| Gửi số liệu | Agent → web admin hoặc InfluxDB | cổng web admin / 8086 | 20 giây / 10 giây |
+
+## 2. Chọn cách dùng
+
+| | **A — Gửi về web admin** | **B — Ghi thẳng InfluxDB** |
+|---|---|---|
+| Khi nào dùng | Đã có web admin VM Monitor | Chỉ cần số liệu trong InfluxDB / Grafana |
+| Khai báo vCenter / Proxmox | Trên web admin (*Cài đặt → vCenter*) | Bằng menu trên máy agent (file `influx-agent.json`) |
+| Xác thực | API key vai trò `collector` | Token InfluxDB (2.x) hoặc user / mật khẩu (1.x) |
+| Cảnh báo, báo cáo, web khách | Có (trên web admin) | Không, tự làm bằng Grafana |
+| Service / container | `vm-monitor-collector` | `vm-monitor-influx-agent` |
+
+Có thể chạy **cả hai** trên cùng một máy.
+
+## 3. Chuẩn bị
+
+### Máy chạy agent
+
+- Linux (Ubuntu / Debian / RHEL…) hoặc Windows 10/11 / Server.
+- Đặt **trong mạng thấy được vCenter / Proxmox**, và gọi ra được web admin hoặc InfluxDB.
+- Chọn một trong hai:
+  - **Docker** + `docker compose` (Linux: Docker Engine, Windows: Docker Desktop).
+  - **Python 3.10+**. Linux cần thêm `python3-venv`. Lần đầu cần mạng ra pypi.org để cài `pyvmomi`.
+- Tài nguyên: 1 CPU, 512 MB RAM là đủ cho khoảng 2.000 VM.
+
+### Tài khoản vCenter (chỉ đọc)
+
+1. vSphere Client → *Administration → Single Sign On → Users and Groups* → tạo user, ví dụ `monitor@vsphere.local`.
+2. *Administration → Access Control → Global Permissions* → **Add** → chọn user, role **Read-only**, tick **Propagate to children**.
+
+### API token Proxmox (chỉ đọc)
+
+Chạy trên shell của một node Proxmox, từng lệnh:
+
+```bash
+pveum user add monitor@pve
 ```
-agent-docker/
-├─ collector/
-│  ├─ vcenter_collector.py   lấy danh sách vCenter từ web admin, đọc số liệu (pyVmomi), gửi về theo lô
-│  ├─ proxmox_collector.py   đọc số liệu Proxmox VE qua API token
-│  ├─ influx_agent.py        (tuỳ chọn) ghi thẳng InfluxDB, không cần web admin — xem cuối trang
-│  └─ guest_df.py            (tuỳ chọn) chạy df trong VM Linux qua VMware Tools để có dung lượng ổ chính xác
-├─ requirements.txt          pyvmomi
-├─ Dockerfile                python:3.12-slim, chạy bằng user không phải root
-├─ docker-compose.yml
-├─ setup.sh / setup.ps1      menu cài đặt (Linux / Windows), windows/run-agent.ps1 chạy nền trên Windows
-├─ .env.example              MONITOR_SERVER, MONITOR_TOKEN, MONITOR_INSECURE, TZ
-└─ build-image.ps1           build + xuất vm-monitor-agent.tar mang sang site không có internet
+
+```bash
+pveum acl modify / --users monitor@pve --roles PVEAuditor
 ```
 
-## Số liệu lấy từ đâu
+```bash
+pveum user token add monitor@pve portal --privsep 0
+```
 
-| Số liệu | Nguồn trong vCenter |
-|---|---|
-| CPU %, RAM %, Network, Disk đọc / ghi | bộ đếm hiệu năng realtime (mẫu 20 giây) |
-| Bật / tắt, IP, hệ điều hành, vCPU, RAM | cấu hình VM + VMware Tools |
-| Dung lượng từng phân vùng | VMware Tools (hoặc `df` qua Guest Operations nếu bật) |
-| Cluster, host, folder, tag, attribute | inventory vCenter + vSphere Tag API |
-| Host ESXi, datastore | số liệu host / datastore |
+Lệnh cuối in ra **Secret** của token. Secret chỉ hiện 1 lần, lưu lại ngay. Khi agent hỏi:
+- user = `monitor@pve!portal`
+- mật khẩu = Secret vừa lưu.
 
-## Cài bằng menu (nhanh nhất)
+### Cách A: API key trên web admin
 
-| Máy | Lệnh |
+Web admin → *Cài đặt → vCenter → ＋ Thêm collector cho site ở xa* → đặt tên (vd `site-a`) → copy **API key**.
+
+### Cách B: InfluxDB
+
+- **InfluxDB 2.x / 3.x**: tạo bucket (vd `vm-monitor`) và một **API token có quyền ghi** bucket đó (*Load Data → API Tokens → Custom API Token → Write: vm-monitor*). Ghi lại tên org.
+- **InfluxDB 1.x**: database (vd `vm_monitor`) + user có quyền WRITE.
+
+## 4. Tải về
+
+**Cách 1: git clone** (dễ cập nhật về sau)
+
+Linux:
+
+```bash
+sudo apt install -y git
+```
+
+```bash
+git clone https://github.com/fixnhanh-linux/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb.git
+```
+
+```bash
+cd vm-monitor-agent-vcenter-proxmox-to-portal-influxdb
+```
+
+Windows (PowerShell):
+
+```powershell
+git clone https://github.com/fixnhanh-linux/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb.git
+```
+
+```powershell
+cd vm-monitor-agent-vcenter-proxmox-to-portal-influxdb
+```
+
+**Cách 2: file zip**
+
+Tải [`vm-monitor-agent-vcenter-proxmox-to-portal-influxdb.zip`](https://github.com/fixnhanh-linux/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb/releases/latest) ở trang **Releases**, rồi giải nén. Trên Linux:
+
+```bash
+unzip vm-monitor-agent-vcenter-proxmox-to-portal-influxdb.zip
+```
+
+```bash
+cd vm-monitor-agent-vcenter-proxmox-to-portal-influxdb
+```
+
+## 5. Cài bằng menu (khuyên dùng)
+
+| Máy | Lệnh (chạy trong thư mục vừa tải) |
 |---|---|
 | Linux | `sudo ./setup.sh` |
-| Windows (PowerShell *Run as Administrator*) | `powershell -ExecutionPolicy Bypass -File .\setup.ps1` |
+| Windows (PowerShell **Run as Administrator**) | `powershell -ExecutionPolicy Bypass -File .\setup.ps1` |
+
+Linux chạy bằng service (không dùng Docker) thì cài Python trước:
+
+```bash
+sudo apt install -y python3 python3-venv
+```
+
+Màn hình menu:
 
 ```
 ══════════ VM Monitor Agent ══════════
-  Gửi về web admin : service vm-monitor-collector: active
+  Gửi về web admin : chưa cài
   Influx Agent     : chưa cài
 ──────────────────────────────────────
   1) Cài / cập nhật agent GỬI VỀ WEB ADMIN (portal)
@@ -83,97 +174,321 @@ agent-docker/
   0) Thoát
 ```
 
-- **1 — Gửi về web admin**: hỏi địa chỉ web admin + API key collector, kiểm tra key rồi chạy. vCenter / Proxmox khai báo trên web admin.
-- **2 — Ghi thẳng InfluxDB**: hỏi InfluxDB (2.x token hoặc 1.x database), ghi thử 1 điểm, thêm vCenter / Proxmox đầu tiên rồi chạy.
-- Cả hai đều hỏi giới hạn **CPU / RAM** (mặc định 1 CPU / 512 MB), xem mục *Giới hạn tài nguyên*.
-- Mỗi kiểu chọn **Docker** (khi máy có `docker compose`) hoặc **chạy nền**:
+### Mục 1: Gửi về web admin (cách A)
+
+1. Chọn chạy bằng **Docker** hoặc **service**. Menu chỉ hỏi Docker khi máy có `docker compose`.
+2. Nhập địa chỉ web admin (vd `https://monitor.example.com:3443`) và API key.
+3. Menu kiểm tra key ngay. Báo ✔ là đúng.
+4. Nhập giới hạn CPU / RAM. Nhấn Enter để giữ mặc định 1 CPU / 512 MB.
+5. Agent chạy. Sau đó vào web admin, thêm vCenter / Proxmox và chọn **Chạy bởi collector** = tên collector.
+
+### Mục 2: Ghi thẳng InfluxDB (cách B)
+
+1. Chọn chạy bằng Docker hoặc service.
+2. Nhập thông tin InfluxDB:
+   - Phiên bản 2: URL, org, bucket, token.
+   - Phiên bản 1: URL, database, user, mật khẩu.
+3. Nhập tên agent và giới hạn CPU / RAM.
+4. Menu ghi thử 1 điểm vào InfluxDB. Báo ✔ là kết nối đúng.
+5. Thêm vCenter / Proxmox đầu tiên:
+   - Loại: `1` = vCenter, `2` = Proxmox.
+   - Địa chỉ, cổng.
+   - User: `monitor@vsphere.local` (vCenter) hoặc `monitor@pve!portal` (Proxmox).
+   - Tên site, mật khẩu hoặc Secret.
+6. Agent chạy. Thêm vCenter / Proxmox khác bằng **mục 3**.
+
+Lưu ý:
+- Mật khẩu và token nhập ẩn, không hiện trên màn hình và không ghi vào log.
+- Muốn đổi cấu hình thì chạy lại mục đó. Câu nào nhấn Enter thì giữ giá trị cũ.
+
+### Agent được cài vào đâu
 
 | | Linux | Windows |
 |---|---|---|
-| Chạy nền | service systemd `vm-monitor-collector` / `vm-monitor-influx-agent`, user `vmagent` | Task Scheduler (tài khoản SYSTEM): *VM Monitor Agent - web admin* / *- InfluxDB* |
-| Mã + Python venv | `/opt/vm-monitor-agent` | `C:\VMMonitorAgent\app`, `C:\VMMonitorAgent\venv` |
-| Cấu hình + bí mật | `/etc/vm-monitor-agent` (`*.env` quyền 600) | `C:\VMMonitorAgent\*.env` (chỉ SYSTEM + Administrators) |
+| Chạy nền | systemd: `vm-monitor-collector`, `vm-monitor-influx-agent` (user `vmagent`) | Task Scheduler (SYSTEM): *VM Monitor Agent - web admin*, *VM Monitor Agent - InfluxDB* |
+| Mã + Python | `/opt/vm-monitor-agent` | `C:\VMMonitorAgent\app`, `C:\VMMonitorAgent\venv` |
+| Cấu hình + mật khẩu | `/etc/vm-monitor-agent` (`*.env` quyền 600) | `C:\VMMonitorAgent\*.env` (chỉ SYSTEM + Administrators) |
 | Log | `journalctl -u <service>`, `/var/lib/vm-monitor-agent` | `C:\VMMonitorAgent\data` |
-| Cần | python3 + python3-venv | Python 3.10+ (python.org) |
-| Docker | `.env` / `.env.influx` / `influx-agent.json` cạnh script | như Linux (Docker Desktop) |
+| Chạy bằng Docker | `.env`, `.env.influx`, `influx-agent.json` nằm cạnh `setup.sh` | như Linux |
 
-Chạy nền cần tải `pyvmomi` từ pypi.org lần đầu; máy không có internet thì dùng Docker với image nạp từ `vm-monitor-agent.tar`.
-Mật khẩu nhập ẩn, không hiện trên màn hình và không ghi vào log. Chạy lại menu để đổi cấu hình (Enter = giữ mật khẩu / token cũ).
+## 6. Cài thủ công bằng Docker
 
-## Truy vấn Flux (Grafana / InfluxDB)
+Không muốn dùng menu thì làm tay như dưới. Mỗi khung là một lệnh.
 
-Thư mục [`flux/`](flux/) có 14 truy vấn dùng ngay cho dữ liệu agent ghi vào InfluxDB: CPU, RAM, mạng, Disk I/O, dung lượng ổ và phân vùng, top 10 VM, uptime, host, datastore, agent còn chạy không, VM ngừng báo số liệu. Xem [`flux/README.md`](flux/README.md).
+### Cách A: gửi về web admin
 
-## Giới hạn tài nguyên (CPU / RAM)
+```bash
+cp .env.example .env
+```
 
-Menu cài đặt hỏi **CPU tối đa** và **RAM tối đa** (mặc định **1 CPU / 512 MB**) để agent không thể ăn hết máy khi có sự cố.
+Sửa `.env`: điền `MONITOR_SERVER` (địa chỉ web admin) và `MONITOR_TOKEN` (API key).
 
-| Chạy bằng | Giới hạn | Đổi |
-|---|---|---|
-| Docker | `cpus`, `mem_limit`, `pids_limit: 200` trong compose | `AGENT_CPUS` / `AGENT_MEM` (web admin), `INFLUX_AGENT_CPUS` / `INFLUX_AGENT_MEM` (Influx Agent) trong `.env` cạnh compose → `docker compose up -d` |
-| systemd (Linux) | `CPUQuota`, `MemoryMax`, `TasksMax=200` trong unit | chạy lại `setup.sh` mục 1 / 2 |
-| Task Scheduler (Windows) | không giới hạn | dùng Docker nếu cần giới hạn |
+```bash
+docker compose up -d
+```
 
-Đo thử: Influx Agent quét **1.500 VM** Proxmox mỗi 20 giây dùng khoảng **106 MB RAM**, CPU gần 0% giữa các vòng; InfluxDB sập vẫn giữ bộ đệm, RAM tăng chậm (`maxBufferLines` mặc định 200.000 dòng ≈ 60 MB).
-Gợi ý: vài trăm VM `256m`; đến khoảng 2.000 VM `512m`; vCenter vài nghìn VM hoặc bật *Đọc trong VM* cho nhiều VM `1g`. Vượt giới hạn RAM thì agent bị khởi động lại (xem log).
+```bash
+docker compose logs -f
+```
 
-## Triển khai một site
+Thấy dòng `Portal nhận diện collector này là '...'` là xong.
 
-1. Web admin → *Cài đặt → vCenter → ＋ Thêm collector cho site ở xa* → đặt tên (vd `site-hn`) → copy **API key**.
-2. Trên máy có Docker trong mạng site (thấy được vCenter, gọi ra được web admin):
-   ```bash
-   cp .env.example .env      # điền MONITOR_SERVER, MONITOR_TOKEN
-   docker compose up -d       # tự build image từ thư mục này
-   docker compose logs -f     # thấy "Portal nhận diện collector này là 'site-hn'" là xong
-   ```
-   Máy không có internet: trên máy khác chạy `build-image.ps1`, mang `vm-monitor-agent.tar` sang rồi `docker load -i vm-monitor-agent.tar`.
-3. Web admin → thêm / sửa vCenter của site → **Chạy bởi collector** = `site-hn` → nhập mật khẩu vCenter → Lưu.
+### Cách B: ghi thẳng InfluxDB
+
+```bash
+cp influx-agent.example.json influx-agent.json
+```
+
+```bash
+cp .env.influx.example .env.influx
+```
+
+Sửa 2 file trên (xem [mục 7](#7-file-cấu-hình)), rồi ghi thử 1 điểm:
+
+```bash
+docker compose -f docker-compose.influx.yml run --rm influx-agent --test
+```
+
+Xem trước dữ liệu sẽ ghi (không ghi thật):
+
+```bash
+docker compose -f docker-compose.influx.yml run --rm influx-agent --once --dry-run
+```
+
+Chạy nền:
+
+```bash
+docker compose -f docker-compose.influx.yml up -d
+```
+
+```bash
+docker compose -f docker-compose.influx.yml logs -f
+```
+
+### Máy không có internet
+
+1. Trên một máy Windows có internet và Docker, chạy `build-image.ps1`. Lệnh này tạo file `vm-monitor-agent.tar`.
+2. Mang file `.tar` sang máy không có internet, rồi nạp:
+
+```bash
+docker load -i vm-monitor-agent.tar
+```
+
+Sau đó làm như trên.
+
+## 7. File cấu hình
+
+Dùng menu thì **không phải sửa tay** các file này. Phần dưới để hiểu và để sửa khi cần.
+
+### `.env` (cách A)
 
 | Biến | Ý nghĩa |
 |---|---|
 | `MONITOR_SERVER` | địa chỉ web admin mà agent gọi tới được (IP public / domain / VPN) |
-| `MONITOR_TOKEN` | API key vai trò `collector` (tên collector = tên key) |
-| `MONITOR_INSECURE` | `1` = không kiểm tra chứng chỉ HTTPS (web admin dùng chứng chỉ tự ký) |
-| `TZ` | múi giờ trong log |
+| `MONITOR_TOKEN` | API key vai trò `collector` |
+| `MONITOR_INSECURE` | `1` = bỏ kiểm tra chứng chỉ HTTPS (web admin dùng chứng chỉ tự ký) |
+| `TZ` | múi giờ trong log, vd `Asia/Ho_Chi_Minh` |
+| `AGENT_CPUS`, `AGENT_MEM` | giới hạn CPU / RAM container cách A, vd `1.0`, `512m` |
+| `INFLUX_AGENT_CPUS`, `INFLUX_AGENT_MEM` | giới hạn CPU / RAM container cách B |
 
-Cập nhật: build image mới → `docker compose up -d`. Thu hồi: xoá collector trên web admin, key mất hiệu lực ngay.
+### `influx-agent.json` (cách B)
 
-## Influx Agent — ghi thẳng InfluxDB, không cần web admin
-
-Dùng khi chỉ cần số liệu trong **InfluxDB / Grafana**, không cần portal: `collector/influx_agent.py` dùng lại collector vCenter + Proxmox ở trên, nhưng **ghi thẳng InfluxDB** thay vì gửi về web admin.
-
-- Định dạng giống plugin vSphere của Telegraf (giống portal khi chọn schema "telegraf"): VMware `vsphere_vm_*`, `vsphere_host_*`, `vsphere_datastore_disk`; Proxmox `proxmox_vm_*`, `proxmox_node_*`, `proxmox_storage_disk`; tag `platform`. Dashboard Grafana / truy vấn Flux đang dùng chạy tiếp được.
-- `vm_agent` (mỗi 60 s): `ok`, `vms`, `running`, `hosts`, `datastores`, `pending` theo từng vCenter / Proxmox, dùng để cảnh báo agent ngừng chạy.
-- InfluxDB 2.x / 3.x (token) và 1.x (database, user). Lỗi mạng thì giữ trong bộ đệm (`maxBufferLines`) và gửi lại.
-- Không có các tính năng của portal: khách hàng, cảnh báo, báo cáo, web khách.
-
-| File | Dùng cho |
-|---|---|
-| `influx-agent.example.json` | cấu hình: InfluxDB + danh sách vCenter / Proxmox (`type`: `vmware` / `proxmox`) |
-| `.env.influx.example` | bí mật: `INFLUX_TOKEN` (hoặc `INFLUX_USERNAME` + `INFLUX_PASSWORD`), `VCENTER_PASSWORD_<SITE>` |
-| `docker-compose.influx.yml` | chạy bằng Docker (cùng image `vm-monitor-agent`) |
-| `influx/vm-monitor-influx-agent.service` | Linux systemd, không dùng Docker |
-| `influx/run-influx-agent.ps1` | Windows, không dùng Docker |
-
-Docker:
-
-```bash
-cp influx-agent.example.json influx-agent.json     # sửa InfluxDB + vCenter / Proxmox
-cp .env.influx.example .env.influx                 # điền token, mật khẩu
-docker compose -f docker-compose.influx.yml run --rm influx-agent --test             # ghi thử 1 điểm
-docker compose -f docker-compose.influx.yml run --rm influx-agent --once --dry-run   # in line protocol, không ghi
-docker compose -f docker-compose.influx.yml up -d && docker compose -f docker-compose.influx.yml logs -f
+```json
+{
+  "name": "influx-agent-site-a",
+  "influxdb": {
+    "url": "http://influxdb.example.local:8086",
+    "version": 2,
+    "org": "my-org",
+    "bucket": "vm-monitor",
+    "include": [],
+    "batchSeconds": 10,
+    "maxBufferLines": 200000,
+    "insecure": false,
+    "heartbeat": true
+  },
+  "vcenters": [
+    {
+      "type": "vmware",
+      "host": "vcenter.example.local",
+      "user": "monitor@vsphere.local",
+      "site": "site-a",
+      "include": ["*"],
+      "exclude": ["vCLS-*"]
+    },
+    {
+      "type": "proxmox",
+      "host": "pve1.example.local",
+      "user": "monitor@pve!portal",
+      "site": "site-b"
+    }
+  ]
+}
 ```
 
-Không dùng Docker: `pip install pyvmomi`, rồi `python collector/influx_agent.py --config influx-agent.json` (biến môi trường như `.env.influx`). Hướng dẫn cài service ở đầu `influx/vm-monitor-influx-agent.service` và `influx/run-influx-agent.ps1`.
+- Các dòng thụt vào nằm **bên trong** khối `{ }` hoặc `[ ]` phía trên nó. Với JSON, thụt dòng chỉ để dễ đọc. Cái bắt buộc đúng là **dấu phẩy và ngoặc**: giữa các khối có dấu phẩy, khối cuối cùng **không** có.
+- Mỗi khối trong `vcenters` là **một vCenter hoặc một Proxmox**.
+- **Không** ghi mật khẩu vào file này.
 
-| Cấu hình `influxdb` | Ý nghĩa |
+| Khoá `influxdb` | Ý nghĩa |
 |---|---|
-| `url`, `version` | `http://influxdb:8086`; `2` (mặc định) hoặc `1` |
-| `org`, `bucket` / `database`, `retentionPolicy` | đích ghi (2.x / 1.x) |
-| `include` | chỉ ghi các measurement này (tên `vsphere_*`; Proxmox tương ứng cũng được ghi). Rỗng = ghi tất cả |
-| `batchSeconds`, `maxBufferLines` | gửi mỗi N giây; số dòng tối đa giữ lại khi InfluxDB lỗi |
+| `url`, `version` | địa chỉ InfluxDB; `2` (mặc định, dùng cho cả 3.x) hoặc `1` |
+| `org`, `bucket` | đích ghi của InfluxDB 2.x |
+| `database`, `username`, `retentionPolicy` | đích ghi của InfluxDB 1.x |
+| `include` | chỉ ghi các measurement này (tên `vsphere_*`). Để `[]` = ghi tất cả |
+| `batchSeconds` | gộp rồi gửi mỗi N giây |
+| `maxBufferLines` | số dòng tối đa giữ lại khi InfluxDB lỗi, gửi lại sau |
 | `insecure` | `true` = bỏ kiểm tra chứng chỉ HTTPS của InfluxDB |
 | `heartbeat` | `false` = không ghi `vm_agent` |
 
-Mỗi mục trong `vcenters` dùng các khoá giống collector: `host`, `port`, `user`, `site`, `include`, `exclude`, `prefix`, `interval`, `sendPoweredOff`, `guestOps`. Proxmox: `user` = `monitor@pve!portal`, mật khẩu = Secret của API token.
+| Khoá mỗi vCenter / Proxmox | Ý nghĩa |
+|---|---|
+| `type` | `vmware` hoặc `proxmox` |
+| `host`, `port` | địa chỉ; cổng mặc định 443 (vCenter) / 8006 (Proxmox) |
+| `user` | vCenter: `monitor@vsphere.local`; Proxmox: `monitor@pve!portal` |
+| `site` | tên site, ghi vào tag `site`; quyết định luôn tên biến mật khẩu |
+| `include`, `exclude` | lọc theo tên VM, dùng được dấu `*`, vd `"exclude": ["vCLS-*", "test-*"]` |
+| `interval` | đọc mỗi N giây (mặc định 20) |
+| `insecure` | mặc định `true` (vCenter / Proxmox thường dùng chứng chỉ tự ký); `false` = kiểm tra chứng chỉ |
+| `guestOps` | đọc dung lượng ổ bên trong VM qua VMware Tools, xem đầu file `collector/guest_df.py` |
+
+InfluxDB chỉ nhận số liệu của **VM đang chạy** (giống Telegraf).
+
+### `.env.influx` (cách B, mật khẩu)
+
+```
+INFLUX_TOKEN=token-ghi-bucket
+VCENTER_PASSWORD_SITE_A=mat-khau-vcenter
+VCENTER_PASSWORD_SITE_B=secret-cua-token-proxmox
+TZ=Asia/Ho_Chi_Minh
+```
+
+- Mỗi dòng có dạng `TÊN=giá trị`, **sát lề trái, không thụt dòng**, không có dấu cách quanh `=`.
+- Tên biến mật khẩu là `VCENTER_PASSWORD_` + tên site **viết hoa**; ký tự không phải chữ hoặc số đổi thành `_`. Ví dụ site `site-a` dùng biến `VCENTER_PASSWORD_SITE_A`.
+- InfluxDB 1.x thì dùng `INFLUX_USERNAME` + `INFLUX_PASSWORD` thay cho `INFLUX_TOKEN`.
+
+### `docker-compose*.yml`
+
+Không cần sửa. Nếu sửa thì nhớ: YAML **bắt buộc thụt dòng đúng**, dùng dấu cách (không dùng Tab), mỗi cấp 2 dấu cách. Muốn đổi CPU / RAM thì sửa `.env`, đừng sửa file yml.
+
+## 8. Kiểm tra agent chạy đúng
+
+| Việc | Service (Linux) | Docker |
+|---|---|---|
+| Xem log | menu mục 6, hoặc `journalctl -u vm-monitor-influx-agent -f` | menu mục 6, hoặc `docker compose -f docker-compose.influx.yml logs -f` |
+| Trạng thái | `systemctl status vm-monitor-influx-agent` | `docker ps` |
+| Ghi thử InfluxDB | menu mục 5 | menu mục 5 |
+
+Windows chạy nền: log nằm trong `C:\VMMonitorAgent\data`, trạng thái xem trong Task Scheduler.
+
+- **Cách B:** log không có dòng lỗi, và định kỳ có dòng `Đã ghi N dòng`. Trong InfluxDB → *Data Explorer* → bucket `vm-monitor`, thấy các measurement `vsphere_vm_cpu` / `proxmox_vm_cpu` / `vm_agent` là có dữ liệu.
+- **Cách A:** khoảng 1 phút sau, VM của vCenter xuất hiện trên web admin. Ở *Cài đặt → vCenter*, collector hiện đang hoạt động.
+
+## 9. Grafana + truy vấn Flux
+
+1. Grafana → *Connections → Data sources → Add → InfluxDB*.
+2. *Query language* = **Flux**. Điền URL, Organization, Token (token **đọc** là đủ), Default bucket = `vm-monitor`.
+3. Tạo dashboard → *Add visualization* → dán nội dung một file trong thư mục [`flux/`](flux/).
+
+| File | Cho biết | Loại panel |
+|---|---|---|
+| `01-vm-cpu.flux` … `04-vm-disk-io.flux` | CPU %, RAM %, mạng, Disk đọc / ghi từng VM | Time series |
+| `05-vm-disk-usage.flux`, `06-vm-disk-partitions.flux` | dung lượng ổ, từng phân vùng | Table |
+| `07-top10-cpu.flux`, `08-top10-ram.flux` | top 10 VM dùng nhiều nhất | Bar gauge / Table |
+| `09-vm-uptime.flux` | uptime từng VM | Table |
+| `10-host-cpu-ram.flux` | host ESXi / node Proxmox | Time series |
+| `11-datastore-usage.flux` | datastore / storage | Table |
+| `12-agent-health.flux` | agent còn chạy không (đặt cảnh báo) | Table / Alert |
+| `13-vm-count.flux`, `14-vm-stopped-reporting.flux` | số VM, VM ngừng báo số liệu | Stat / Table |
+
+Tên measurement, field và đơn vị: xem [`flux/README.md`](flux/README.md). Mỗi truy vấn lấy cả VMware lẫn Proxmox; cách tách ghi ở đầu từng file.
+
+## 10. Giới hạn CPU / RAM
+
+Menu hỏi **CPU tối đa** và **RAM tối đa** (mặc định **1 CPU / 512 MB**), để agent không thể dùng hết tài nguyên của máy khi có sự cố.
+
+| Chạy bằng | Giới hạn | Cách đổi |
+|---|---|---|
+| Docker | `cpus`, `mem_limit`, `pids_limit: 200` | sửa `AGENT_*` (cách A) / `INFLUX_AGENT_*` (cách B) trong `.env`, rồi `docker compose up -d` |
+| systemd (Linux) | `CPUQuota`, `MemoryMax`, `TasksMax=200` | chạy lại `setup.sh`, mục 1 hoặc 2 |
+| Task Scheduler (Windows) | không giới hạn được | dùng Docker nếu cần giới hạn |
+
+Đo thực tế: 1.500 VM Proxmox, đọc mỗi 20 giây, dùng khoảng **106 MB RAM**; CPU gần 0% giữa các vòng đọc.
+
+| Quy mô | RAM gợi ý |
+|---|---|
+| vài trăm VM | `256m` |
+| đến khoảng 2.000 VM | `512m` |
+| vài nghìn VM, hoặc bật `guestOps` cho nhiều VM | `1g` |
+
+Vượt giới hạn RAM thì agent bị khởi động lại tự động (xem log).
+
+## 11. Cập nhật, gỡ cài đặt
+
+**Cập nhật (cài bằng git clone):**
+
+```bash
+cd vm-monitor-agent-vcenter-proxmox-to-portal-influxdb
+```
+
+```bash
+git pull
+```
+
+```bash
+sudo ./setup.sh
+```
+
+Chọn lại mục đã cài (1 hoặc 2). Câu hỏi nào cũng nhấn Enter để giữ cấu hình cũ. Mã mới được chép vào và agent khởi động lại.
+
+**Cập nhật (cài bằng zip):** tải zip mới, giải nén **đè lên** thư mục cũ, rồi chạy lại menu như trên. Zip không chứa `.env`, `.env.influx`, `influx-agent.json`, nên cấu hình cũ được giữ nguyên.
+
+**Gỡ:** chạy menu, chọn **mục 8**. Menu gỡ service / container, rồi hỏi có xoá luôn cấu hình và mật khẩu đã lưu không.
+
+## 12. Xử lý lỗi thường gặp
+
+| Lỗi trong log / menu | Nguyên nhân | Cách sửa |
+|---|---|---|
+| `CERTIFICATE_VERIFY_FAILED` khi gọi web admin | web admin dùng chứng chỉ tự ký | `MONITOR_INSECURE=1` trong `.env` |
+| web admin trả `401` | API key sai hoặc đã bị xoá | tạo key mới trên web admin, chạy lại menu mục 1 |
+| Không kết nối được / timeout | firewall chặn chiều ra | mở chiều ra tới vCenter 443, Proxmox 8006, web admin, InfluxDB 8086 |
+| vCenter báo sai đăng nhập (`InvalidLogin`) | sai user / mật khẩu, hoặc sai tên biến `VCENTER_PASSWORD_<SITE>` | kiểm tra tên site, nhập lại bằng menu mục 3 |
+| Proxmox `401` | sai Secret, hoặc user thiếu phần `!portal` | user phải là `monitor@pve!portal` |
+| Proxmox đọc được 0 VM | token tạo có privilege separation | tạo lại token với `--privsep 0` |
+| InfluxDB `401` / `403` | token không có quyền ghi bucket | tạo token *Write* cho đúng bucket |
+| InfluxDB `404` (bucket not found) | sai tên bucket hoặc org | sửa `org`, `bucket` trong `influx-agent.json` |
+| Container khởi động lại liên tục | vượt giới hạn RAM | tăng `INFLUX_AGENT_MEM` / `AGENT_MEM` |
+| Grafana không có dữ liệu host / datastore | `include` không chứa các measurement đó | để `"include": []` |
+
+## 13. Cấu trúc mã nguồn
+
+```
+.
+├─ collector/
+│  ├─ vcenter_collector.py    đọc vCenter (pyVmomi), gửi về web admin theo lô
+│  ├─ proxmox_collector.py    đọc Proxmox VE qua API token
+│  ├─ influx_agent.py         ghi thẳng InfluxDB (cách B)
+│  └─ guest_df.py             đọc dung lượng ổ trong VM Linux qua VMware Tools (tuỳ chọn)
+├─ flux/                      14 truy vấn Flux cho Grafana
+├─ docs/                      sơ đồ (PNG + file draw.io)
+├─ influx/                    chạy Influx Agent bằng systemd / Windows mà không dùng menu
+├─ windows/run-agent.ps1      chạy nền trên Windows (Task Scheduler gọi file này)
+├─ setup.sh / setup.ps1       menu cài đặt Linux / Windows
+├─ Dockerfile                 python:3.12-slim, chạy bằng user không phải root
+├─ docker-compose.yml         cách A
+├─ docker-compose.influx.yml  cách B
+├─ .env.example, .env.influx.example, influx-agent.example.json   file mẫu
+├─ build-image.ps1            build + xuất image cho máy không có internet
+└─ requirements.txt           pyvmomi
+```
+
+## 14. Bảo mật
+
+- Tài khoản vCenter / Proxmox chỉ cần quyền **chỉ đọc**.
+- Mật khẩu và token chỉ nằm trong `.env` / `.env.influx`. Khi cài bằng menu:
+  - Linux: file quyền 600.
+  - Windows: chỉ SYSTEM và Administrators đọc được.
+- Các file chứa bí mật nằm trong `.gitignore`, nên không lên git.
+- Service Linux chạy bằng user `vmagent`, không phải root. Container chạy bằng user không phải root.
+- Agent chỉ gọi ra, không mở cổng nào.
+- Cách A: xoá collector trên web admin thì API key mất hiệu lực ngay.
