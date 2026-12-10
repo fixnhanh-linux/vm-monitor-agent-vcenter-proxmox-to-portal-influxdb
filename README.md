@@ -582,6 +582,15 @@ Mỗi vCenter / Proxmox chạy trong **một luồng riêng**, song song, trong 
 
 Từ v1.5.0, agent và web admin dùng chung số phiên bản: web v1.5.0 đi với agent v1.5.0, web v1.5.1 đi với agent v1.5.1… (trước đó agent 1.4.x, web 1.2.x đánh số riêng).
 
+### Mỗi vCenter / Proxmox 1 container (v1.5.3)
+
+Agent gửi web admin chạy Docker có thể tách để **mỗi vCenter / Proxmox chạy trong 1 container riêng**, mỗi container có giới hạn RAM / CPU riêng. Khi tách, vCenter này chậm, treo hay hết RAM cũng không ảnh hưởng tới các vCenter khác.
+
+- **Trên web:** Cài đặt → vCenter / Proxmox → Collector → chip **RAM** → **Tách mỗi vCenter / Proxmox 1 container** (cần agent 1.5.3+ có bộ cập nhật). Trong cùng hộp thoại có nút **Tách lại** (lấy danh sách vCenter mới nhất) và **Gộp lại 1 container**, và mỗi container có ô **Áp dụng** RAM / CPU riêng. Đổi giới hạn không khởi động lại container.
+- **Bằng lệnh:** `sudo ./setup.sh --split`, gộp lại bằng `sudo ./setup.sh --unsplit`, hoặc dùng mục **9** trong menu.
+
+`setup.sh --split` lấy danh sách vCenter mà web admin giao cho API key này rồi sinh `docker-compose.split.yml`. Mỗi vCenter có container `vm-monitor-agent-vc-<tên>`, log ở `data/vc-<tên>/`, giới hạn đặt trong `.env` bằng `VC_<TÊN>_MEM` / `VC_<TÊN>_CPUS` (mặc định `512m` / `1.0`). Container chính `vm-monitor-agent` vẫn chạy: nó nhận yêu cầu cập nhật từ web và đọc các vCenter thêm sau trên web, cho tới khi bạn bấm **Tách lại**. Khi cập nhật agent, tất cả container được dựng lại và vẫn giữ giới hạn riêng. Influx Agent không tách.
+
 ### Tài nguyên container (v1.4.7, áp dụng từ web: v1.4.8)
 
 Agent chạy Docker báo lên web admin RAM / CPU đang dùng so với giới hạn của chính container (đọc cgroup, giống `docker stats`). Trên web: Cài đặt → vCenter → Collector → cột **Máy** → chip **RAM … / …** (vàng ≥ 75%, đỏ ≥ 90%). Bấm vào để xem chi tiết, đề xuất tăng / giảm, chỉnh bằng nút **+ / −** (RAM bước 128 MB, CPU bước 0,5 nhân).

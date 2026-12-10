@@ -3,3 +3,4 @@ data/
 *.tar
 influx-agent.json
 .env.influx
+docker-compose.split.yml

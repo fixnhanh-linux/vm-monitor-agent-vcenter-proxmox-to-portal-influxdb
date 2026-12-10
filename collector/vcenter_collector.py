@@ -33,7 +33,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.5.2"
+AGENT_VERSION = "1.5.3"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -124,7 +124,7 @@ UPD_REQUEST = os.environ.get("VMMON_UPDATE_REQUEST") or ("/app/data/update-reque
 UPD_STATUS = os.environ.get("VMMON_UPDATE_STATUS") or ("/app/update/status.json" if UPD_DOCKER else "/var/lib/vm-monitor-agent-update/status.json")
 _UPD_TAG = re.compile(r"^v\d{1,3}\.\d{1,3}\.\d{1,4}$")
 _UPD_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
-_UPD_RES = re.compile(r"^(web|influx) [0-9]{3,5}m [0-9]{1,2}(\.[0-9]{1,2})?$")  # doi gioi han container: "web 768m 1.5"
+_UPD_RES = re.compile(r"^(web|influx|vc-[a-z0-9-]{1,40}) [0-9]{3,5}m [0-9]{1,2}(\.[0-9]{1,2})?$")  # doi gioi han container: "web 768m 1.5"
 _UPD_DIR = re.compile(r"^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$")  # chuyen thu muc agent: chi cac thu muc nay
 
 
@@ -206,12 +206,32 @@ def safe_container_stats():
         return {"docker": os.path.exists("/.dockerenv"), "error": f"{type(e).__name__}: {e}"[:200]}
 
 
+# Tach moi vCenter / Proxmox 1 container (setup.sh --split): container chinh bo qua VMMON_SKIP,
+# moi container rieng chi doc VMMON_ONLY va bao trang thai kem VMMON_INSTANCE (web gop theo API key).
+SPLIT_ONLY = {x for x in os.environ.get("VMMON_ONLY", "").split(",") if x.strip()}
+SPLIT_SKIP = {x for x in os.environ.get("VMMON_SKIP", "").split(",") if x.strip()}
+SPLIT_INSTANCE = re.sub(r"[^a-z0-9-]", "", os.environ.get("VMMON_INSTANCE", "").lower())[:40]
+
+
+def split_slug(vid):
+    """Ten container / instance cho mot vCenter: vc-<id> (chu thuong, so, -)."""
+    s = re.sub(r"[^a-z0-9]+", "-", str(vid).lower()).strip("-")[:37] or "x"
+    return s if s.startswith("vc-") else "vc-" + s
+
+
+def split_keep(vid):
+    return (not SPLIT_ONLY or vid in SPLIT_ONLY) and vid not in SPLIT_SKIP
+
+
 def handle_update(cfg):
     """Web admin yêu cầu cập nhật agent: ghi file yêu cầu (một lần cho mỗi yêu cầu)."""
     u = (cfg or {}).get("update") or {}
     tag, rid, move = str(u.get("tag") or ""), str(u.get("id") or ""), str(u.get("move") or "").rstrip("/")
-    res = str(u.get("res") or "")
-    if res:
+    res, split = str(u.get("res") or ""), str(u.get("split") or "")
+    if split:
+        if not _UPD_ID.match(rid) or split not in ("on", "off"):
+            return
+    elif res:
         if not _UPD_ID.match(rid) or not _UPD_RES.match(res):
             return
     elif not _UPD_ID.match(rid) or (move and (len(move) > 200 or not _UPD_DIR.match(move))) or (not move and not _UPD_TAG.match(tag)):
@@ -219,7 +239,7 @@ def handle_update(cfg):
     st = update_status()
     if not st["canUpdate"] or (st.get("update") or {}).get("id") == rid:
         return  # chưa cài bộ cập nhật, hoặc yêu cầu này đã xử lý
-    line = f"res {rid} {res}\n" if res else f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
+    line = f"split {rid} {split}\n" if split else f"res {rid} {res}\n" if res else f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
     try:
         with open(UPD_REQUEST, encoding="utf-8") as f:
             if f.read() == line:
@@ -231,7 +251,8 @@ def handle_update(cfg):
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(line)
         os.replace(tmp, UPD_REQUEST)
-        log("update", f"Web admin yeu cau doi gioi han container ({res}) - da chuyen cho bo cap nhat" if res
+        log("update", f"Web admin yeu cau {'tach moi vCenter 1 container' if split == 'on' else 'gop lai 1 container'} - da chuyen cho bo cap nhat" if split
+            else f"Web admin yeu cau doi gioi han container ({res}) - da chuyen cho bo cap nhat" if res
             else f"Web admin yêu cầu chuyển thư mục agent sang {move} — đã chuyển cho bộ cập nhật" if move
             else f"Web admin yêu cầu cập nhật agent lên {tag} — đã chuyển cho bộ cập nhật")
     except OSError as e:
@@ -826,6 +847,8 @@ class Manager:
         wanted = {}
         self.extra = {}
         for vc in raw_vcs:
+            if not split_keep(str(vc.get("id") or "")):
+                continue  # vCenter nay do container khac doc (setup.sh --split)
             c = normalize_vc(vc, self.portal, self.token)
             if vc.get("enabled") is False:
                 self.extra[c["id"]] = {"id": c["id"], "host": c["host"], "label": c["label"], "state": "disabled", "message": "Đã tắt"}
@@ -882,11 +905,16 @@ class Manager:
         last_cfg = None
         last_fetch = 0
         print(plain(f"Collector '{self.name}': lấy danh sách vCenter từ portal {self.portal} (thêm / sửa trong trang Cài đặt)"), flush=True)
+        if SPLIT_INSTANCE:
+            print(plain(f"Container rieng '{SPLIT_INSTANCE}': chi doc {', '.join(sorted(SPLIT_ONLY))}"), flush=True)
+        elif SPLIT_SKIP:
+            print(plain(f"Da tach {len(SPLIT_SKIP)} vCenter / Proxmox sang container rieng - container nay doc cac vCenter con lai"), flush=True)
         while True:
             if time.time() - last_fetch >= 30 or last_cfg is None:
                 last_fetch = time.time()
                 try:
-                    cfg = self.http("GET", "/api/v1/collector/config?kind=portal&name=" + urllib.parse.quote(self.name))  # kind: web chon agent nao doc vCenter khi 2 agent dung chung key
+                    cfg = self.http("GET", "/api/v1/collector/config?kind=portal&name=" + urllib.parse.quote(self.name)
+                                    + ("&instance=" + SPLIT_INSTANCE if SPLIT_INSTANCE else ""))  # kind: web chon agent nao doc vCenter khi 2 agent dung chung key
                     if cfg.get("collector") and cfg["collector"] != self.name:
                         log("portal", f"Portal nhận diện collector này là '{cfg['collector']}' (theo API key)")
                         self.name = cfg["collector"]
@@ -895,7 +923,8 @@ class Manager:
                         self.paused = cfg.get("paused", "")
                         log("portal", (self.paused + " — agent này chạy chờ") if self.paused else "Web admin giao lại vCenter cho agent này")
                     self.apply(last_cfg)
-                    handle_update(cfg)
+                    if not SPLIT_INSTANCE:  # chi container chinh nhan yeu cau cap nhat / doi gioi han
+                        handle_update(cfg)
                 except Exception as e:
                     if last_cfg is None:
                         log("portal", f"Chưa lấy được cấu hình từ portal ({e}) — dùng config.json, thử lại sau 30s")
@@ -909,7 +938,8 @@ class Manager:
                 self.http("POST", "/api/v1/collector/status", {"collector": self.name, "host": self.hostname,
                                                                "version": f"agent {AGENT_VERSION}",
                                                                "dir": os.environ.get("AGENT_DIR", ""), "install": os.environ.get("AGENT_INSTALL", ""),
-                                                               "vcenters": self.statuses(), "container": safe_container_stats(), **update_status()})
+                                                               "vcenters": self.statuses(), "container": safe_container_stats(),
+                                                               "instance": SPLIT_INSTANCE, "split": sorted(SPLIT_SKIP), **update_status()})
             except Exception:
                 pass
             time.sleep(10)
@@ -921,7 +951,19 @@ def main():
     ap.add_argument("--once", action="store_true", help="chạy 1 vòng rồi thoát")
     ap.add_argument("--dry-run", action="store_true", help="in số liệu ra màn hình, không gửi portal")
     ap.add_argument("--local", action="store_true", help="chỉ dùng config.json, không lấy danh sách vCenter từ portal")
+    ap.add_argument("--list-vcenters", action="store_true", help="in id / host / kieu / ten container cua cac vCenter web giao cho key nay (setup.sh --split)")
     args = ap.parse_args()
+
+    if args.list_vcenters:
+        m = Manager(args.config)
+        cfg = m.http("GET", "/api/v1/collector/config?kind=portal&name=" + urllib.parse.quote(m.name))
+        if cfg.get("paused"):
+            sys.exit(cfg["paused"])
+        for vc in cfg.get("vcenters", []):
+            vid = str(vc.get("id") or "")
+            if _UPD_ID.match(vid) or re.match(r"^[A-Za-z0-9._:-]{1,80}$", vid):
+                print("\t".join([vid, str(vc.get("host") or "?").replace("\t", " "), "proxmox" if vc.get("type") == "proxmox" else "vcenter", split_slug(vid)]))
+        return
 
     if not (args.once or args.dry_run or args.local):
         try:

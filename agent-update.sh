@@ -11,6 +11,8 @@
 #   phai chua co), chay setup.sh --upgrade tu thu muc moi; agent khong chay lai duoc -> chuyen ve thu muc cu.
 # Hoac "res <id> web|influx <RAM>m <CPU>" (agent 1.4.8+): doi gioi han RAM / CPU cua container bang docker update
 #   NGAY TREN CONTAINER DANG CHAY (khong khoi dong lai, agent van lay / day so lieu), roi ghi vao .env de giu khi cap nhat.
+# Hoac "res <id> vc-<ten> <RAM>m <CPU>" (1.5.3+): nhu tren cho 1 container rieng cua 1 vCenter (vm-monitor-agent-vc-<ten>).
+# Hoac "split <id> on|off" (1.5.3+): setup.sh --split / --unsplit (moi vCenter / Proxmox 1 container, hoac gop lai).
 # Ket qua: /var/lib/vm-monitor-agent-update/status.json (agent doc de bao ve web), log: update.log cung thu muc.
 set -uo pipefail
 umask 022
@@ -47,17 +49,22 @@ for f in "${REQS[@]}"; do
   rm -f "$f"
 done
 [ -n "$LINE" ] || { echo "Khong co yeu cau hop le"; exit 0; }
-MOVE="" RES=""
+MOVE="" RES="" SPLIT=""
 read -r TAG RID A3 A4 A5 _ <<<"$LINE"
 if [ "$TAG" = move ]; then MOVE="${A3%/}"; TAG=""; fi
+if [ "$TAG" = split ]; then
+  TAG=""
+  if [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" =~ ^(on|off)$ ]]; then SPLIT="$A3"
+  else RID=""; status failed "Yeu cau tach / gop container khong hop le"; exit 1; fi
+fi
 if [ "$TAG" = res ]; then
   TAG=""
-  if [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" =~ ^(web|influx)$ ]] && [[ "$A4" =~ ^[0-9]{3,5}m$ ]] && [[ "$A5" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]]; then
+  if [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" =~ ^(web|influx|vc-[a-z0-9-]{1,40})$ ]] && [[ "$A4" =~ ^[0-9]{3,5}m$ ]] && [[ "$A5" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]]; then
     RES="$A3 $A4 $A5"
   else RID=""; status failed "Yeu cau doi gioi han khong hop le"; exit 1; fi
 fi
 if ! [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] \
-   || { [ -z "$MOVE" ] && [ -z "$RES" ] && ! [[ "$TAG" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$ ]]; } \
+   || { [ -z "$MOVE" ] && [ -z "$RES" ] && [ -z "$SPLIT" ] && ! [[ "$TAG" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$ ]]; } \
    || { [ -n "$MOVE" ] && { [ "${#MOVE}" -gt 200 ] || ! [[ "$MOVE" =~ ^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$ ]]; }; }; then
   TAG="" RID=""; status failed "Yeu cau khong hop le"; exit 1
 fi
@@ -87,7 +94,13 @@ healthy() {  # cac agent da cai deu dang chay va chay dung ban $TAG
 if [ -n "$RES" ]; then
   TAG="$FROM"
   read -r KIND MEM CPUS <<<"$RES"
-  if [ "$KIND" = web ]; then K=portal N=vm-monitor-agent VM=AGENT_MEM VC=AGENT_CPUS; else K=influx N=vm-monitor-influx-agent VM=INFLUX_AGENT_MEM VC=INFLUX_AGENT_CPUS; fi
+  case "$KIND" in
+    web) K=portal N=vm-monitor-agent VM=AGENT_MEM VC=AGENT_CPUS ;;
+    influx) K=influx N=vm-monitor-influx-agent VM=INFLUX_AGENT_MEM VC=INFLUX_AGENT_CPUS ;;
+    *) K=portal N="vm-monitor-agent-$KIND" P="$(echo "$KIND" | tr 'a-z-' 'A-Z_')"; VM="${P}_MEM" VC="${P}_CPUS"
+       [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$N" 2>/dev/null)" = vm-monitor-agent ] \
+         || { status failed "Khong co container $N cua agent nay (da gop lai?)"; exit 1; } ;;
+  esac
   [ "$(cat "/etc/vm-monitor-agent/mode-$K" 2>/dev/null)" = docker ] || { status failed "$N khong chay bang Docker - khong co gioi han container de doi"; exit 1; }
   MB="${MEM%m}"
   [ "$MB" -ge 128 ] && [ "$MB" -le 65536 ] || { status failed "RAM phai tu 128m den 65536m"; exit 1; }
@@ -106,9 +119,23 @@ if [ -n "$RES" ]; then
   # giu khi cap nhat agent / tao lai container: compose doc $VM / $VC tu .env canh docker-compose.yml
   E="$HERE/.env"; touch "$E"
   sed -i "/^$VM=/d;/^$VC=/d" "$E" && printf '%s=%s\n%s=%s\n' "$VM" "$MEM" "$VC" "$CPUS" >> "$E"
-  echo "$CPUS $MEM" > "$(dirname "$CONF")/limits-$K"  # setup.sh lay lam mac dinh khi chay lai
+  case "$KIND" in web|influx) echo "$CPUS $MEM" > "$(dirname "$CONF")/limits-$K" ;; esac  # setup.sh lay lam mac dinh khi chay lai
   status ok "Da doi gioi han $N: RAM $MEM, CPU $CPUS (khong khoi dong lai, agent van chay); da luu vao .env"
   exit 0
+fi
+
+# ---------- tach / gop container theo vCenter ----------
+if [ -n "$SPLIT" ]; then
+  TAG="$FROM"
+  [ "$(cat /etc/vm-monitor-agent/mode-portal 2>/dev/null)" = docker ] || { status failed "Agent gui web admin khong chay bang Docker - khong tach container duoc"; exit 1; }
+  status running "$([ "$SPLIT" = on ] && echo 'Dang tach moi vCenter / Proxmox 1 container' || echo 'Dang gop lai 1 container')"
+  if [ "$SPLIT" = on ]; then OUT="$("$HERE/setup.sh" --split </dev/null 2>&1)"; RC=$?; else OUT="$("$HERE/setup.sh" --unsplit </dev/null 2>&1)"; RC=$?; fi
+  echo "$OUT"
+  MSG="$(echo "$OUT" | sed 's/\x1b\[[0-9;]*m//g' | grep -E '✔|✘' | tail -1 | sed 's/^[^A-Za-z]*//')"
+  if [ "$RC" = 0 ] && sleep 5 && [ "$(docker inspect -f '{{.State.Running}}' vm-monitor-agent 2>/dev/null)" = true ]; then
+    status ok "${MSG:-Xong}"; exit 0
+  fi
+  status failed "${MSG:-setup.sh loi} (xem $LOG)"; exit 1
 fi
 
 # ---------- chuyen thu muc agent ----------

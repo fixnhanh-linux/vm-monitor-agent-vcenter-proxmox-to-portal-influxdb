@@ -21,6 +21,7 @@ SVC_PORTAL=vm-monitor-collector
 SVC_INFLUX=vm-monitor-influx-agent
 IMAGE=vm-monitor-agent:latest
 INFLUX_COMPOSE="$HERE/docker-compose.influx.yml"
+SPLIT_COMPOSE="$HERE/docker-compose.split.yml"   # sudo ./setup.sh --split: moi vCenter / Proxmox 1 container (file sinh tu dong)
 
 [ "$(id -u)" -eq 0 ] || { echo "Chay bang sudo / root:  sudo $0"; exit 1; }
 
@@ -55,6 +56,8 @@ yesno() { local a; read -rp "$1 [${2:-y}/$( [ "${2:-y}" = y ] && echo n || echo 
 dc() {
   local p=vm-monitor-agent a
   for a in "$@"; do [ "$a" = "$INFLUX_COMPOSE" ] && p=vm-monitor-influx-agent; done
+  # da tach container theo vCenter: moi lenh compose cua agent web deu kem file split (cap nhat, khoi dong lai, go)
+  [ "$p" = vm-monitor-agent ] && [ -f "$SPLIT_COMPOSE" ] && set -- -f "$HERE/docker-compose.yml" -f "$SPLIT_COMPOSE" "$@"
   if docker compose version >/dev/null 2>&1; then docker compose -p "$p" "$@"; else docker-compose -p "$p" "$@"; fi
 }
 # ghi thu muc + kieu cai vao file env cua agent -> agent bao len web admin (cot May)
@@ -505,6 +508,64 @@ choose_mode() {  # in ra docker | service
   fi
 }
 
+# ---------- moi vCenter / Proxmox 1 container (agent web chay Docker) ----------
+# Lay danh sach vCenter web admin giao cho API key nay, sinh docker-compose.split.yml: moi vCenter 1 service
+# (gioi han RAM / CPU rieng: VC_<TEN>_MEM / VC_<TEN>_CPUS trong .env), container chinh bo qua cac vCenter da tach
+# (vCenter them moi tren web van do container chinh doc cho den khi tach lai). Gop lai: sudo ./setup.sh --unsplit
+split_on() {
+  [ "$(mode_of portal)" = docker ] || { err "Chi tach duoc khi agent gui web admin chay bang Docker"; return 1; }
+  docker image inspect "$IMAGE" >/dev/null 2>&1 || (cd "$HERE" && dc build) || { err "Khong build duoc image"; return 1; }
+  local list line id host typ slug envk n=0 skip="" seen=" "
+  local e; e="$(mktemp)"
+  list="$(cd "$HERE" && dc run --rm -T --no-deps agent --list-vcenters 2>"$e")" || { err "Khong lay duoc danh sach vCenter tu web admin: $(tail -3 "$e")"; rm -f "$e"; return 1; }
+  rm -f "$e"
+  [ -n "$list" ] || { err "Web admin chua giao vCenter / Proxmox nao cho key nay"; return 1; }
+  {
+    echo "# SINH TU DONG boi: sudo ./setup.sh --split  (gop lai: sudo ./setup.sh --unsplit) - dung sua tay"
+    echo "# Moi vCenter / Proxmox 1 container. Gioi han rieng: VC_<TEN>_MEM / VC_<TEN>_CPUS trong .env (web admin: chip RAM -> Ap dung)"
+    echo "services:"
+    while IFS=$'\t' read -r id host typ slug; do
+      [[ "$id" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] && [[ "$slug" =~ ^vc-[a-z0-9-]{1,40}$ ]] || continue
+      while [[ "$seen" == *" $slug "* ]]; do slug="${slug:0:37}-$((n + 2))"; done
+      seen="$seen$slug "; n=$((n + 1)); skip="${skip:+$skip,}$id"
+      envk="$(echo "$slug" | tr 'a-z-' 'A-Z_')"
+      install -d -o 10001 -m 755 "$HERE/data/$slug"
+      cat <<EOF
+  $slug:   # $typ $host
+    image: $IMAGE
+    container_name: vm-monitor-agent-$slug
+    restart: unless-stopped
+    cpus: \${${envk}_CPUS:-1.0}
+    mem_limit: \${${envk}_MEM:-512m}
+    pids_limit: 200
+    env_file: .env
+    environment:
+      VMMON_ONLY: "$id"
+      VMMON_INSTANCE: "$slug"
+    volumes:
+      - /var/lib/vm-monitor-agent-update:/app/update:ro
+      - ./data/$slug:/app/data
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+EOF
+    done <<<"$list"
+    echo "  agent:"
+    echo "    environment:"
+    echo "      VMMON_SKIP: \"$skip\""
+  } > "$SPLIT_COMPOSE.tmp"
+  [ "$n" -gt 0 ] || { rm -f "$SPLIT_COMPOSE.tmp"; err "Khong co vCenter hop le de tach"; return 1; }
+  mv -f "$SPLIT_COMPOSE.tmp" "$SPLIT_COMPOSE"
+  (cd "$HERE" && dc up -d --remove-orphans) || { err "docker compose loi - gop lai"; rm -f "$SPLIT_COMPOSE"; (cd "$HERE" && dc up -d --remove-orphans); return 1; }
+  ok "Da tach $n vCenter / Proxmox, moi cai 1 container (vm-monitor-agent-vc-...). vCenter them sau tren web: container chinh doc, chay lai --split de tach."
+}
+split_off() {
+  [ -f "$SPLIT_COMPOSE" ] || { ok "Chua tach - agent dang chay 1 container"; return 0; }
+  rm -f "$SPLIT_COMPOSE"
+  (cd "$HERE" && dc up -d --remove-orphans) || { err "docker compose loi"; return 1; }
+  ok "Da gop lai: 1 container vm-monitor-agent doc tat ca vCenter / Proxmox"
+}
+
 # ---------- trang thai, log, go ----------
 state_of() {
   case "$(mode_of "$1")" in
@@ -551,6 +612,10 @@ uninstall() {
 }
 
 # ---------- khong hoi: sudo ./setup.sh --upgrade ----------
+case "${1:-}" in
+  --split) split_on; exit $? ;;
+  --unsplit) split_off; exit $? ;;
+esac
 if [ "${1:-}" = --upgrade ]; then
   [ -n "$(mode_of portal)$(mode_of influx)" ] || { err "Chua cai agent nao"; exit 1; }
   upgrade_all; exit $?
@@ -571,6 +636,7 @@ while :; do
   echo "  6) Xem log"
   echo "  7) Khoi dong lai agent"
   echo "  8) Go cai dat"
+  echo "  9) Agent web (Docker): tach moi vCenter / Proxmox 1 container / gop lai"
   echo "  0) Thoat"
   read -rp "Chon: " c || exit 0
   case "$c" in
@@ -582,7 +648,11 @@ while :; do
     6) k="$(pick_kind)"; show_logs "$k" 40; pause ;;
     7) k="$(pick_kind)"; restart_agent "$k" && ok "Da khoi dong lai"; pause ;;
     8) uninstall; pause ;;
+    9) if [ -f "$SPLIT_COMPOSE" ]; then
+         echo "Dang tach: $(grep -c '^  vc-' "$SPLIT_COMPOSE") container."
+         if yesno "Tach lai theo danh sach vCenter moi nhat tren web?" y; then split_on; elif yesno "Gop lai 1 container?" n; then split_off; fi
+       else yesno "Tach moi vCenter / Proxmox 1 container (gioi han RAM / CPU rieng)?" y && split_on; fi; pause ;;
     0|q|Q) exit 0 ;;
-    *) warn "Chon 0-8" ;;
+    *) warn "Chon 0-9" ;;
   esac
 done
