@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Cap nhat VM Monitor Agent theo yeu cau tu web admin (bam "Cap nhat agent" o Cai dat -> vCenter -> Collector).
+#
+# setup.sh cai file nay vao /usr/local/sbin/vm-monitor-agent-update (root). vm-monitor-agent-update.path thay
+# file yeu cau do agent ghi (agent chay quyen thap, chi ghi duoc file nay) thi chay script:
+#   1. doc + kiem tra yeu cau "vX.Y.Z <id>" (chi nhan ten phien ban, khong nhan lenh)
+#   2. tai ban phat hanh chinh thuc tu repo agent tren GitHub, kiem tra dung phien ban
+#   3. cap nhat ma trong thu muc agent (git neu la ban clone, khong thi chep de), chay setup.sh --upgrade
+#   4. agent khong chay lai duoc -> quay ve ban cu
+# Ket qua: /var/lib/vm-monitor-agent-update/status.json (agent doc de bao ve web), log: update.log cung thu muc.
+set -uo pipefail
+umask 022
+
+CONF=/etc/vm-monitor-agent/updater.conf
+ST=/var/lib/vm-monitor-agent-update
+REPO=fixnhanh-linux/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb
+NAME=vm-monitor-agent-vcenter-proxmox-to-portal-influxdb
+BASE="${VMMON_AGENT_BASE:-https://github.com/$REPO/releases/download}"
+HERE="$(sed -n 's/^HERE=//p' "$CONF" 2>/dev/null | tail -1)"
+REQS=(/var/lib/vm-monitor-agent/update-request)
+[ -n "$HERE" ] && REQS+=("$HERE/data/update-request")
+
+mkdir -p "$ST"; chmod 755 "$ST"
+LOG="$ST/update.log"
+[ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 1048576 ] && mv -f "$LOG" "$LOG.1"
+exec >>"$LOG" 2>&1
+echo "===== $(date '+%F %T')"
+
+TAG="" RID="" FROM=""
+jesc() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/ }"; s="${s//$'\r'/}"; s="${s//$'\t'/ }"; printf '%s' "$s"; }
+status() {  # status state "message"
+  printf '{"state":"%s","tag":"%s","id":"%s","from":"%s","message":"%s","at":%s}\n' \
+    "$1" "$(jesc "$TAG")" "$(jesc "$RID")" "$(jesc "$FROM")" "$(jesc "${2:-}")" "$(date +%s)" > "$ST/status.json.tmp"
+  chmod 644 "$ST/status.json.tmp"; mv -f "$ST/status.json.tmp" "$ST/status.json"
+  echo "[$1] ${2:-}"
+}
+
+# ---------- 1. doc yeu cau ----------
+LINE=""
+for f in "${REQS[@]}"; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -c %s "$f")" -le 64 ] && [ -z "$LINE" ]; then LINE="$(head -c 64 "$f")"; fi
+  rm -f "$f"
+done
+[ -n "$LINE" ] || { echo "Khong co yeu cau hop le"; exit 0; }
+read -r TAG RID _ <<<"$LINE"
+if ! [[ "$TAG" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$ ]] || ! [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]]; then
+  TAG="" RID=""; status failed "Yeu cau khong hop le"; exit 1
+fi
+[ -n "$HERE" ] && [ -f "$HERE/setup.sh" ] && [ -f "$HERE/collector/vcenter_collector.py" ] || { status failed "Khong tim thay thu muc agent ($CONF)"; exit 1; }
+ver_of() { sed -n 's/^AGENT_VERSION = "\(.*\)"/\1/p' "$1" 2>/dev/null | head -1; }
+FROM="v$(ver_of "$HERE/collector/vcenter_collector.py")"
+if [ "$FROM" = "$TAG" ]; then status ok "Agent da o ban $TAG"; exit 0; fi
+status running "Dang tai $TAG"
+
+# ---------- 2. tai ban phat hanh ----------
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+URL="$BASE/$TAG/$NAME.zip"
+if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 300 -o "$TMP/a.zip" "$URL"
+else wget -q -T 300 -O "$TMP/a.zip" "$URL"; fi || { status failed "Khong tai duoc $URL"; exit 1; }
+mkdir "$TMP/x"
+if command -v unzip >/dev/null 2>&1; then unzip -q "$TMP/a.zip" -d "$TMP/x"
+elif command -v python3 >/dev/null 2>&1; then python3 -m zipfile -e "$TMP/a.zip" "$TMP/x"
+else status failed "Can unzip hoac python3 de giai nen"; exit 1; fi || { status failed "File tai ve bi loi"; exit 1; }
+NEW="$TMP/x/$NAME"
+[ "v$(ver_of "$NEW/collector/vcenter_collector.py")" = "$TAG" ] && [ -f "$NEW/setup.sh" ] || { status failed "Ban tai ve khong dung phien ban $TAG"; exit 1; }
+
+# ---------- 3. cap nhat ma ----------
+status running "Dang cai $TAG (tu $FROM)"
+G=(git -c "safe.directory=$HERE" -C "$HERE")
+PREV="" USED_GIT=0
+tar -C "$HERE" -czf "$ST/backup.tgz" --exclude=./data --exclude=./.git --exclude=./.env --exclude=./.env.influx --exclude=./influx-agent.json . \
+  || { status failed "Khong sao luu duoc ban cu"; exit 1; }
+if [ -d "$HERE/.git" ] && command -v git >/dev/null 2>&1 && PREV="$("${G[@]}" rev-parse HEAD 2>/dev/null)" \
+   && "${G[@]}" fetch -q --tags origin && "${G[@]}" merge -q --ff-only "$TAG"; then
+  USED_GIT=1; echo "git: $PREV -> $TAG"
+fi
+if [ "v$(ver_of "$HERE/collector/vcenter_collector.py")" != "$TAG" ]; then
+  [ -d "$HERE/.git" ] && echo "git khong cap nhat duoc (thay doi tai cho / mat mang) - chep de tu ban tai ve"
+  cp -a "$NEW/." "$HERE/" || { status failed "Khong chep duoc ma moi vao $HERE"; exit 1; }
+  # file trong zip co ngay gio co dinh: cham lai de docker build khong dung cache cu (cung kich thuoc + cung mtime)
+  (cd "$NEW" && find . -type f -print0) | (cd "$HERE" && xargs -0 touch --)
+fi
+chmod 755 "$HERE/setup.sh" "$HERE/agent-update.sh" 2>/dev/null
+
+healthy() {  # cac agent da cai deu dang chay va chay dung ban moi
+  local k m n s v ok=1 want="${TAG#v}"
+  for k in portal influx; do
+    m="$(cat "/etc/vm-monitor-agent/mode-$k" 2>/dev/null)"
+    case "$m" in
+      docker) [ "$k" = portal ] && n=vm-monitor-agent || n=vm-monitor-influx-agent
+              [ "$(docker inspect -f '{{.State.Running}}' "$n" 2>/dev/null)" = true ] || { echo "$n khong chay"; ok=0; }
+              v="$(docker exec "$n" sed -n 's/^AGENT_VERSION = "\(.*\)"/\1/p' /app/vcenter_collector.py 2>/dev/null | head -1)"
+              [ "$v" = "$want" ] || { echo "$n van chay ban '$v' (can $want)"; ok=0; } ;;
+      service) [ "$k" = portal ] && s=vm-monitor-collector || s=vm-monitor-influx-agent
+               systemctl is-active -q "$s" || { echo "$s khong chay"; ok=0; }
+               v="$(ver_of /opt/vm-monitor-agent/vcenter_collector.py)"
+               [ "$v" = "$want" ] || { echo "/opt/vm-monitor-agent van la ban '$v' (can $want)"; ok=0; } ;;
+    esac
+  done
+  [ "$ok" = 1 ]
+}
+
+if "$HERE/setup.sh" --upgrade </dev/null && sleep 20 && healthy; then
+  status ok "Da cap nhat $FROM -> $TAG"
+  exit 0
+fi
+
+# ---------- 4. loi -> quay ve ban cu ----------
+echo "Cap nhat loi - quay ve $FROM"
+if [ "$USED_GIT" = 1 ] && [ -n "$PREV" ]; then "${G[@]}" reset -q --hard "$PREV"
+else tar -C "$HERE" -xmzf "$ST/backup.tgz"; fi
+"$HERE/setup.sh" --upgrade </dev/null
+status failed "Ban $TAG khong chay duoc - da quay ve $FROM (xem $LOG)"
+exit 1

@@ -210,6 +210,69 @@ EOF
   systemctl daemon-reload
 }
 
+# ---------- bo cap nhat tu web admin (root, chay khi agent ghi file yeu cau) ----------
+UPD_ST=/var/lib/vm-monitor-agent-update
+install_updater() {
+  [ -d /run/systemd/system ] || { warn "Khong co systemd - bo qua cap nhat agent tu web (cap nhat bang lenh)"; return 0; }
+  install -m 755 "$HERE/agent-update.sh" /usr/local/sbin/vm-monitor-agent-update || return 0
+  printf 'HERE=%s\n' "$HERE" > "$ETC/updater.conf"; chmod 644 "$ETC/updater.conf"
+  install -d -m 755 "$UPD_ST"
+  [ -f "$UPD_ST/status.json" ] || { echo '{"state":"idle"}' > "$UPD_ST/status.json"; chmod 644 "$UPD_ST/status.json"; }
+  local paths="PathExists=$VAR/update-request"
+  if [ "$(mode_of portal)" = docker ] || [ "$(mode_of influx)" = docker ]; then paths="$paths
+PathExists=$HERE/data/update-request"; fi
+  cat > /etc/systemd/system/vm-monitor-agent-update.path <<EOF
+[Unit]
+Description=VM Monitor Agent - cho yeu cau cap nhat tu web admin
+
+[Path]
+$paths
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat > /etc/systemd/system/vm-monitor-agent-update.service <<EOF
+[Unit]
+Description=VM Monitor Agent - cap nhat theo yeu cau tu web admin
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vm-monitor-agent-update
+TimeoutStartSec=20min
+EOF
+  systemctl daemon-reload
+  systemctl enable vm-monitor-agent-update.path >/dev/null 2>&1; systemctl restart vm-monitor-agent-update.path
+}
+remove_updater() {
+  systemctl disable --now vm-monitor-agent-update.path >/dev/null 2>&1
+  rm -f /etc/systemd/system/vm-monitor-agent-update.path /etc/systemd/system/vm-monitor-agent-update.service
+  rm -f /usr/local/sbin/vm-monitor-agent-update "$ETC/updater.conf"
+  rm -rf /var/lib/vm-monitor-agent-update
+  systemctl daemon-reload
+}
+
+# Cap nhat khong hoi (bo cap nhat goi sau khi da thay ma moi): cai lai + chay lai cac agent dang co, giu cau hinh
+upgrade_all() {
+  local rc=0
+  case "$(mode_of portal)" in
+    docker) install -d -o 10001 -m 755 "$HERE/data"; (cd "$HERE" && docker compose up -d --build) || rc=1 ;;
+    service) if install_code; then
+               write_unit "$SVC_PORTAL" "VM Monitor collector (gui ve web admin)" "$ETC/portal.env" "$OPT/vcenter_collector.py" collector.log portal
+               systemctl restart "$SVC_PORTAL" || rc=1
+             else rc=1; fi ;;
+  esac
+  case "$(mode_of influx)" in
+    docker) install -d -o 10001 -m 755 "$HERE/data"
+            (cd "$HERE" && docker compose -f "$INFLUX_COMPOSE" up -d --build --force-recreate) || rc=1 ;;
+    service) if install_code; then
+               write_unit "$SVC_INFLUX" "VM Monitor Influx Agent (vCenter / Proxmox -> InfluxDB)" "$(influx_env)" "$OPT/influx_agent.py --config $(influx_cfg)" influx-agent.log influx
+               systemctl restart "$SVC_INFLUX" || rc=1
+             else rc=1; fi ;;
+  esac
+  install_updater
+  return $rc
+}
+
 # ---------- 1. agent gui ve web admin ----------
 setup_portal() {
   echo; echo "${B}Agent gui ve web admin${N}: vCenter / Proxmox khai bao tren web admin (Cai dat -> vCenter), agent tu lay ve."
@@ -239,6 +302,7 @@ setup_portal() {
     systemctl enable "$SVC_PORTAL" >/dev/null 2>&1; systemctl restart "$SVC_PORTAL"
   fi
   set_mode portal "$mode"
+  install_updater
   ok "Da chay agent gui ve web admin ($mode). Them vCenter / Proxmox tren web admin, chon 'Chay boi collector' = ten API key."
   sleep 4; show_logs portal 15
 }
@@ -345,6 +409,7 @@ influx_start() {
       "$OPT/influx_agent.py --config $(influx_cfg)" influx-agent.log influx
     systemctl enable "$SVC_INFLUX" >/dev/null 2>&1; systemctl restart "$SVC_INFLUX"
   fi
+  install_updater
   ok "Influx Agent dang chay ($(mode_of influx))"
   sleep 5; show_logs influx 12
 }
@@ -441,11 +506,18 @@ uninstall() {
     if [ "$k" = portal ]; then rm -f "$ETC/portal.env" "$HERE/.env"; else rm -f "$ETC/influx.env" "$ETC/influx-agent.json" "$HERE/.env.influx" "$HERE/influx-agent.json"; fi
   fi
   set_mode "$k" ""
+  [ -z "$(mode_of portal)$(mode_of influx)" ] && remove_updater
   if [ -z "$(mode_of portal)$(mode_of influx)" ] && [ -d "$OPT" ] && yesno "Khong con agent dang service nao - xoa $OPT va $VAR?" n; then
     rm -rf "$OPT" "$VAR"
   fi
   ok "Da go $k"
 }
+
+# ---------- khong hoi: sudo ./setup.sh --upgrade ----------
+if [ "${1:-}" = --upgrade ]; then
+  [ -n "$(mode_of portal)$(mode_of influx)" ] || { err "Chua cai agent nao"; exit 1; }
+  upgrade_all; exit $?
+fi
 
 # ---------- menu ----------
 while :; do

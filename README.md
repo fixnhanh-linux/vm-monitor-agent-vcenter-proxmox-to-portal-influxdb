@@ -545,6 +545,22 @@ Vượt giới hạn RAM thì agent bị khởi động lại tự động (xem 
 
 ## 11. Cập nhật, gỡ cài đặt
 
+**Cập nhật từ web admin (từ v1.4.0, Linux):** web admin v1.2.16+ → *Cài đặt → vCenter* → bảng *Collector*: agent cũ hơn bản mới nhất có nút **Cập nhật agent → vX**. Bấm là xong:
+
+1. Agent nhận yêu cầu khi lấy cấu hình từ web (mỗi 30 giây), ghi file yêu cầu (agent chạy quyền thấp, chỉ ghi được file này).
+2. Unit `vm-monitor-agent-update.path` (root, menu cài sẵn) thấy file yêu cầu thì chạy `/usr/local/sbin/vm-monitor-agent-update`:
+   - chỉ nhận tên phiên bản dạng `v1.4.1`, không nhận lệnh;
+   - tải bản phát hành chính thức trên [Releases](https://github.com/fixnhanh-linux/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb/releases) của repo này, kiểm tra đúng phiên bản;
+   - cập nhật mã trong thư mục agent (`git` nếu là bản clone, không thì chép đè), chạy `setup.sh --upgrade` (cài lại + khởi động lại các agent đang có, giữ cấu hình);
+   - kiểm tra agent chạy lại được và đúng bản mới; lỗi thì **tự quay về bản cũ**.
+3. Web hiện tiến trình: *Chờ agent nhận yêu cầu* → *Đang cập nhật* → *Đã cập nhật vX* hoặc *Cập nhật vX lỗi* (kèm lý do).
+
+Tiến trình và log trên máy agent: `/var/lib/vm-monitor-agent-update/status.json`, `update.log` cùng thư mục, `journalctl -u vm-monitor-agent-update`.
+
+Agent trước v1.4.0 phải cập nhật bằng lệnh **một lần** như dưới (menu cài thêm bộ cập nhật), các lần sau bấm trên web. Windows chưa có cập nhật từ web.
+
+Cập nhật không hỏi (cài lại + khởi động lại agent đang có, giữ cấu hình): `sudo ./setup.sh --upgrade`.
+
 **Cập nhật (cài bằng git clone):**
 
 ```bash
@@ -593,7 +609,8 @@ Chọn lại mục đã cài (1 hoặc 2). Câu hỏi nào cũng nhấn Enter đ
 ├─ docs/                      sơ đồ (PNG + file draw.io)
 ├─ influx/                    chạy Influx Agent bằng systemd / Windows mà không dùng menu
 ├─ windows/run-agent.ps1      chạy nền trên Windows (Task Scheduler gọi file này)
-├─ setup.sh / setup.ps1       menu cài đặt Linux / Windows
+├─ setup.sh / setup.ps1       menu cài đặt Linux / Windows (setup.sh --upgrade: cập nhật không hỏi)
+├─ agent-update.sh            bộ cập nhật từ web admin (root, chạy bởi vm-monitor-agent-update.path)
 ├─ Dockerfile                 python:3.12-slim, chạy bằng user không phải root
 ├─ docker-compose.yml         cách A
 ├─ docker-compose.influx.yml  cách B
@@ -611,4 +628,5 @@ Chọn lại mục đã cài (1 hoặc 2). Câu hỏi nào cũng nhấn Enter đ
 - Các file chứa bí mật nằm trong `.gitignore`, nên không lên git.
 - Service Linux chạy bằng user `vmagent`, không phải root. Container chạy bằng user không phải root.
 - Agent chỉ gọi ra, không mở cổng nào.
+- Cập nhật từ web: agent (quyền thấp) chỉ ghi được file yêu cầu; bộ cập nhật (root) chỉ nhận tên phiên bản, chỉ tải bản phát hành của repo này, kiểm tra đúng phiên bản rồi mới cài. Web không gửi được lệnh tuỳ ý xuống máy agent.
 - Cách A: xoá collector trên web admin thì API key mất hiệu lực ngay.

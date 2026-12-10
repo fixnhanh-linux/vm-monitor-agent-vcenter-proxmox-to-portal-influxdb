@@ -14,6 +14,7 @@ services:
     pids_limit: 200
     env_file: .env
     volumes:
+      - /var/lib/vm-monitor-agent-update:/app/update:ro   # tien trinh cap nhat agent tu web (setup.sh cai bo cap nhat)
       - ./data:/app/data          # collector.log (xoay vòng 5 MB × 3)
     # agent chỉ gọi RA: vCenter của site (443) và web admin; không mở cổng nào vào trong
     logging:

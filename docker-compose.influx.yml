@@ -20,6 +20,7 @@ services:
     entrypoint: ["python", "/app/influx_agent.py", "--config", "/app/influx-agent.json"]
     volumes:
       - ./influx-agent.json:/app/influx-agent.json:ro
+      - /var/lib/vm-monitor-agent-update:/app/update:ro   # tien trinh cap nhat agent tu web (setup.sh cai bo cap nhat)
       - ./data:/app/data          # influx-agent.log (xoay vòng 5 MB × 3)
     # chỉ gọi RA: vCenter (443) / Proxmox (8006) và InfluxDB; không mở cổng nào vào trong
     logging:

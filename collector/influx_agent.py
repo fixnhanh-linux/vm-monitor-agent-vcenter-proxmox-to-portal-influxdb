@@ -327,6 +327,7 @@ class WebConfig(vc.Manager):
                 log("portal", f"Không lấy được danh sách vCenter / Proxmox từ web admin ({type(e).__name__}: {e}) — giữ nguyên, thử lại sau 30s")
             self.ok = False
             return
+        vc.handle_update(cfg)
         vcs = cfg.get("vcenters") or []
         if self.ok is not True:
             log("portal", f"Web admin giao {len(vcs)} vCenter / Proxmox cho collector '{cfg.get('collector', self.name)}'")
@@ -354,7 +355,7 @@ class PortalReporter:
                            "dropped": st.get("dropped", 0), "lastError": st.get("lastError") or ""},
                 "vcenters": [dict({k: c.status.get(k) for k in self.KEYS}, id="influx-" + str(c.cfg["host"]).lower())
                              for c in self.cols]
-                            + ([dict(st) for st in self.web.statuses()] if self.web else [])}
+                            + ([dict(st) for st in self.web.statuses()] if self.web else []), **vc.update_status()}
 
     def send(self):
         req = urllib.request.Request(self.url + "/api/v1/collector/status", data=json.dumps(self.body()).encode(), method="POST",

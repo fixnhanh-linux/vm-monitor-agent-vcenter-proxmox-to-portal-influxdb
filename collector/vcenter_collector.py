@@ -31,7 +31,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.3.0"
+AGENT_VERSION = "1.4.0"
 
 try:
     from pyVim.connect import SmartConnect, Disconnect
@@ -95,6 +95,55 @@ def log(site, msg):
                 print(line, file=f)
         except OSError:
             pass
+
+
+# ---------- cập nhật agent từ web admin ----------
+# Web admin giao yêu cầu "cập nhật lên vX" trong /api/v1/collector/config. Agent (quyền thấp) chỉ ghi file yêu cầu;
+# vm-monitor-agent-update.path (root, setup.sh cài) thấy file thì tải bản phát hành từ repo agent và cài,
+# kết quả ghi ở status.json (root). Agent đọc status.json để báo tiến trình về web.
+UPD_DOCKER = str(Path(__file__).resolve().parent) == "/app"  # image Docker của agent đặt mã ở /app
+UPD_REQUEST = os.environ.get("VMMON_UPDATE_REQUEST") or ("/app/data/update-request" if UPD_DOCKER else "/var/lib/vm-monitor-agent/update-request")
+UPD_STATUS = os.environ.get("VMMON_UPDATE_STATUS") or ("/app/update/status.json" if UPD_DOCKER else "/var/lib/vm-monitor-agent-update/status.json")
+_UPD_TAG = re.compile(r"^v\d{1,3}\.\d{1,3}\.\d{1,4}$")
+_UPD_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def update_status():
+    """{"canUpdate": bool, "update": {...}} gửi kèm trạng thái: máy có bộ cập nhật chưa, lần cập nhật gần nhất ra sao."""
+    try:
+        with open(UPD_STATUS, encoding="utf-8") as f:
+            s = json.load(f)
+    except FileNotFoundError:
+        return {"canUpdate": False}
+    except Exception:
+        return {"canUpdate": True}
+    return {"canUpdate": True, "update": {k: str(s.get(k) or "")[:300] for k in ("state", "tag", "id", "from", "message", "at")}}
+
+
+def handle_update(cfg):
+    """Web admin yêu cầu cập nhật agent: ghi file yêu cầu (một lần cho mỗi yêu cầu)."""
+    u = (cfg or {}).get("update") or {}
+    tag, rid = str(u.get("tag") or ""), str(u.get("id") or "")
+    if not _UPD_TAG.match(tag) or not _UPD_ID.match(rid):
+        return
+    st = update_status()
+    if not st["canUpdate"] or (st.get("update") or {}).get("id") == rid:
+        return  # chưa cài bộ cập nhật, hoặc yêu cầu này đã xử lý
+    line = f"{tag} {rid}\n"
+    try:
+        with open(UPD_REQUEST, encoding="utf-8") as f:
+            if f.read() == line:
+                return  # đang chờ bộ cập nhật nhận
+    except OSError:
+        pass
+    try:
+        tmp = UPD_REQUEST + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(line)
+        os.replace(tmp, UPD_REQUEST)
+        log("update", f"Web admin yêu cầu cập nhật agent lên {tag} — đã chuyển cho bộ cập nhật")
+    except OSError as e:
+        log("update", f"Không ghi được yêu cầu cập nhật ({UPD_REQUEST}): {e}")
 
 
 def portal_ctx():
@@ -698,6 +747,7 @@ class Manager:
                         self.name = cfg["collector"]
                     last_cfg = cfg.get("vcenters", [])
                     self.apply(last_cfg)
+                    handle_update(cfg)
                 except Exception as e:
                     if last_cfg is None:
                         log("portal", f"Chưa lấy được cấu hình từ portal ({e}) — dùng config.json, thử lại sau 30s")
@@ -706,7 +756,7 @@ class Manager:
             try:
                 self.http("POST", "/api/v1/collector/status", {"collector": self.name, "host": self.hostname,
                                                                "version": f"agent {AGENT_VERSION}",
-                                                               "vcenters": self.statuses()})
+                                                               "vcenters": self.statuses(), **update_status()})
             except Exception:
                 pass
             time.sleep(10)
