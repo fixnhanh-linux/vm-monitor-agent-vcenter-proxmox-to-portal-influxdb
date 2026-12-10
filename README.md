@@ -578,6 +578,10 @@ Mỗi vCenter / Proxmox chạy trong **một luồng riêng**, song song, trong 
 
 Đổi giá trị: thêm `VC_TIMEOUT=...` / `STALL_SECONDS=...` vào `.env` (Influx Agent: `.env.influx`) rồi `sudo ./setup.sh --upgrade`.
 
+### Số phiên bản
+
+Từ v1.5.0, agent và web admin dùng chung số phiên bản: web v1.5.0 đi với agent v1.5.0, web v1.5.1 đi với agent v1.5.1… (trước đó agent 1.4.x, web 1.2.x đánh số riêng).
+
 ### Tài nguyên container (v1.4.7, áp dụng từ web: v1.4.8)
 
 Agent chạy Docker báo lên web admin RAM / CPU đang dùng so với giới hạn của chính container (đọc cgroup, giống `docker stats`). Trên web: Cài đặt → vCenter → Collector → cột **Máy** → chip **RAM … / …** (vàng ≥ 75%, đỏ ≥ 90%). Bấm vào để xem chi tiết, đề xuất tăng / giảm, chỉnh bằng nút **+ / −** (RAM bước 128 MB, CPU bước 0,5 nhân).
