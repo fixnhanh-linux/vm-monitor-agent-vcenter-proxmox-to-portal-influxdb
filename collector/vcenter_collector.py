@@ -31,7 +31,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.4.4"
+AGENT_VERSION = "1.4.5"
 
 try:
     from pyVim.connect import SmartConnect, Disconnect
@@ -106,6 +106,7 @@ UPD_REQUEST = os.environ.get("VMMON_UPDATE_REQUEST") or ("/app/data/update-reque
 UPD_STATUS = os.environ.get("VMMON_UPDATE_STATUS") or ("/app/update/status.json" if UPD_DOCKER else "/var/lib/vm-monitor-agent-update/status.json")
 _UPD_TAG = re.compile(r"^v\d{1,3}\.\d{1,3}\.\d{1,4}$")
 _UPD_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+_UPD_DIR = re.compile(r"^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$")  # chuyen thu muc agent: chi cac thu muc nay
 
 
 def update_status():
@@ -123,13 +124,13 @@ def update_status():
 def handle_update(cfg):
     """Web admin yêu cầu cập nhật agent: ghi file yêu cầu (một lần cho mỗi yêu cầu)."""
     u = (cfg or {}).get("update") or {}
-    tag, rid = str(u.get("tag") or ""), str(u.get("id") or "")
-    if not _UPD_TAG.match(tag) or not _UPD_ID.match(rid):
+    tag, rid, move = str(u.get("tag") or ""), str(u.get("id") or ""), str(u.get("move") or "").rstrip("/")
+    if not _UPD_ID.match(rid) or (move and (len(move) > 200 or not _UPD_DIR.match(move))) or (not move and not _UPD_TAG.match(tag)):
         return
     st = update_status()
     if not st["canUpdate"] or (st.get("update") or {}).get("id") == rid:
         return  # chưa cài bộ cập nhật, hoặc yêu cầu này đã xử lý
-    line = f"{tag} {rid}\n"
+    line = f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
     try:
         with open(UPD_REQUEST, encoding="utf-8") as f:
             if f.read() == line:
@@ -141,7 +142,8 @@ def handle_update(cfg):
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(line)
         os.replace(tmp, UPD_REQUEST)
-        log("update", f"Web admin yêu cầu cập nhật agent lên {tag} — đã chuyển cho bộ cập nhật")
+        log("update", f"Web admin yêu cầu chuyển thư mục agent sang {move} — đã chuyển cho bộ cập nhật" if move
+            else f"Web admin yêu cầu cập nhật agent lên {tag} — đã chuyển cho bộ cập nhật")
     except OSError as e:
         log("update", f"Không ghi được yêu cầu cập nhật ({UPD_REQUEST}): {e}")
 

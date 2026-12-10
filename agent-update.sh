@@ -7,6 +7,8 @@
 #   2. tai ban phat hanh chinh thuc tu repo agent tren GitHub, kiem tra dung phien ban
 #   3. cap nhat ma trong thu muc agent (git neu la ban clone, khong thi chep de), chay setup.sh --upgrade
 #   4. agent khong chay lai duoc -> quay ve ban cu
+# Hoac "move <id> <thu muc moi>" (agent 1.4.5+): chuyen thu muc agent (chi duoi /opt, /home, /srv; thu muc moi
+#   phai chua co), chay setup.sh --upgrade tu thu muc moi; agent khong chay lai duoc -> chuyen ve thu muc cu.
 # Ket qua: /var/lib/vm-monitor-agent-update/status.json (agent doc de bao ve web), log: update.log cung thu muc.
 set -uo pipefail
 umask 022
@@ -39,17 +41,60 @@ status() {  # status state "message"
 LINE=""
 for f in "${REQS[@]}"; do
   [ -e "$f" ] || [ -L "$f" ] || continue
-  if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -c %s "$f")" -le 64 ] && [ -z "$LINE" ]; then LINE="$(head -c 64 "$f")"; fi
+  if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -c %s "$f")" -le 256 ] && [ -z "$LINE" ]; then LINE="$(head -c 256 "$f")"; fi
   rm -f "$f"
 done
 [ -n "$LINE" ] || { echo "Khong co yeu cau hop le"; exit 0; }
-read -r TAG RID _ <<<"$LINE"
-if ! [[ "$TAG" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$ ]] || ! [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]]; then
+MOVE=""
+read -r TAG RID A3 _ <<<"$LINE"
+if [ "$TAG" = move ]; then MOVE="${A3%/}"; TAG=""; fi
+if ! [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] \
+   || { [ -z "$MOVE" ] && ! [[ "$TAG" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$ ]]; } \
+   || { [ -n "$MOVE" ] && { [ "${#MOVE}" -gt 200 ] || ! [[ "$MOVE" =~ ^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$ ]]; }; }; then
   TAG="" RID=""; status failed "Yeu cau khong hop le"; exit 1
 fi
 [ -n "$HERE" ] && [ -f "$HERE/setup.sh" ] && [ -f "$HERE/collector/vcenter_collector.py" ] || { status failed "Khong tim thay thu muc agent ($CONF)"; exit 1; }
 ver_of() { sed -n 's/^AGENT_VERSION = "\(.*\)"/\1/p' "$1" 2>/dev/null | head -1; }
 FROM="v$(ver_of "$HERE/collector/vcenter_collector.py")"
+
+healthy() {  # cac agent da cai deu dang chay va chay dung ban $TAG
+  local k m n s v ok=1 want="${TAG#v}"
+  for k in portal influx; do
+    m="$(cat "/etc/vm-monitor-agent/mode-$k" 2>/dev/null)"
+    case "$m" in
+      docker) [ "$k" = portal ] && n=vm-monitor-agent || n=vm-monitor-influx-agent
+              [ "$(docker inspect -f '{{.State.Running}}' "$n" 2>/dev/null)" = true ] || { echo "$n khong chay"; ok=0; }
+              v="$(docker exec "$n" sed -n 's/^AGENT_VERSION = "\(.*\)"/\1/p' /app/vcenter_collector.py 2>/dev/null | head -1)"
+              [ "$v" = "$want" ] || { echo "$n van chay ban '$v' (can $want)"; ok=0; } ;;
+      service) [ "$k" = portal ] && s=vm-monitor-collector || s=vm-monitor-influx-agent
+               systemctl is-active -q "$s" || { echo "$s khong chay"; ok=0; }
+               v="$(ver_of /opt/vm-monitor-agent/vcenter_collector.py)"
+               [ "$v" = "$want" ] || { echo "/opt/vm-monitor-agent van la ban '$v' (can $want)"; ok=0; } ;;
+    esac
+  done
+  [ "$ok" = 1 ]
+}
+
+# ---------- chuyen thu muc agent ----------
+if [ -n "$MOVE" ]; then
+  TAG="$FROM"
+  [ "$MOVE" != "$HERE" ] || { status ok "Agent da o $MOVE"; exit 0; }
+  case "$MOVE/" in "$HERE"/*) status failed "Thu muc moi nam trong thu muc agent hien tai"; exit 1 ;; esac
+  [ -e "$MOVE" ] || [ -L "$MOVE" ] && { status failed "$MOVE da ton tai - chon ten khac"; exit 1; }
+  status running "Dang chuyen thu muc $HERE -> $MOVE"
+  install -d -m 755 "$(dirname "$MOVE")" && mv "$HERE" "$MOVE" || { status failed "Khong chuyen duoc $HERE -> $MOVE"; exit 1; }
+  printf 'HERE=%s\n' "$MOVE" > "$CONF"
+  if "$MOVE/setup.sh" --upgrade </dev/null && sleep 20 && healthy; then
+    status ok "Da chuyen thu muc agent: $HERE -> $MOVE"
+    exit 0
+  fi
+  echo "Chuyen thu muc loi - ve lai $HERE"
+  mv "$MOVE" "$HERE" && printf 'HERE=%s\n' "$HERE" > "$CONF"
+  "$HERE/setup.sh" --upgrade </dev/null
+  status failed "Agent khong chay duoc o $MOVE - da ve lai $HERE (xem $LOG)"
+  exit 1
+fi
+
 if [ "$FROM" = "$TAG" ]; then status ok "Agent da o ban $TAG"; exit 0; fi
 status running "Dang tai $TAG"
 
@@ -82,24 +127,6 @@ if [ "v$(ver_of "$HERE/collector/vcenter_collector.py")" != "$TAG" ]; then
   (cd "$NEW" && find . -type f -print0) | (cd "$HERE" && xargs -0 touch --)
 fi
 chmod 755 "$HERE/setup.sh" "$HERE/agent-update.sh" 2>/dev/null
-
-healthy() {  # cac agent da cai deu dang chay va chay dung ban moi
-  local k m n s v ok=1 want="${TAG#v}"
-  for k in portal influx; do
-    m="$(cat "/etc/vm-monitor-agent/mode-$k" 2>/dev/null)"
-    case "$m" in
-      docker) [ "$k" = portal ] && n=vm-monitor-agent || n=vm-monitor-influx-agent
-              [ "$(docker inspect -f '{{.State.Running}}' "$n" 2>/dev/null)" = true ] || { echo "$n khong chay"; ok=0; }
-              v="$(docker exec "$n" sed -n 's/^AGENT_VERSION = "\(.*\)"/\1/p' /app/vcenter_collector.py 2>/dev/null | head -1)"
-              [ "$v" = "$want" ] || { echo "$n van chay ban '$v' (can $want)"; ok=0; } ;;
-      service) [ "$k" = portal ] && s=vm-monitor-collector || s=vm-monitor-influx-agent
-               systemctl is-active -q "$s" || { echo "$s khong chay"; ok=0; }
-               v="$(ver_of /opt/vm-monitor-agent/vcenter_collector.py)"
-               [ "$v" = "$want" ] || { echo "/opt/vm-monitor-agent van la ban '$v' (can $want)"; ok=0; } ;;
-    esac
-  done
-  [ "$ok" = 1 ]
-}
 
 if "$HERE/setup.sh" --upgrade </dev/null && sleep 20 && healthy; then
   status ok "Da cap nhat $FROM -> $TAG"
