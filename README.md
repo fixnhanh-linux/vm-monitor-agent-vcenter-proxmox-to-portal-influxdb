@@ -563,6 +563,8 @@ Agent trước v1.4.0 phải cập nhật bằng lệnh **một lần** như dư
 
 Cập nhật không hỏi (cài lại + khởi động lại agent đang có, giữ cấu hình): `sudo ./setup.sh --upgrade`.
 
+**Máy đang chạy bản Docker cũ cài tay** (thư mục `/opt/vm-monitor-agent` có `.env`, `docker-compose.yml`): giải nén bản mới vào thư mục khác (vd `/opt/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb`), chạy `sudo ./setup.sh` → mục 1 → Enter hết. Từ v1.4.2 menu tự lấy địa chỉ web và API key từ `.env` cũ, tự gỡ container cũ `vm-monitor-agent`, và nhận cả `docker-compose` (bản tách rời) lẫn `docker compose`.
+
 **Cập nhật (cài bằng git clone):**
 
 ```bash

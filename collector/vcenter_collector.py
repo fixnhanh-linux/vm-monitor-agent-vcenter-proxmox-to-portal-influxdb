@@ -31,7 +31,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.4.1"
+AGENT_VERSION = "1.4.2"
 
 try:
     from pyVim.connect import SmartConnect, Disconnect
