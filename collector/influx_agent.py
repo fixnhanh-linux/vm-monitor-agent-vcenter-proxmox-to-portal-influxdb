@@ -323,7 +323,7 @@ class WebConfig(vc.Manager):
 
     def sync(self):
         try:
-            cfg = self.http("GET", "/api/v1/collector/config?name=" + urllib.parse.quote(self.name))
+            cfg = self.http("GET", "/api/v1/collector/config?kind=influx&name=" + urllib.parse.quote(self.name))  # kind: web chon agent nao doc vCenter khi 2 agent dung chung key
         except Exception as e:
             if self.ok is not False:
                 log("portal", f"Không lấy được danh sách vCenter / Proxmox từ web admin ({type(e).__name__}: {e}) — giữ nguyên, thử lại sau 30s")
@@ -331,6 +331,9 @@ class WebConfig(vc.Manager):
             return
         vc.handle_update(cfg)
         vcs = cfg.get("vcenters") or []
+        if cfg.get("paused", "") != getattr(self, "paused", ""):
+            self.paused = cfg.get("paused", "")
+            log("portal", (self.paused + " — Influx Agent chạy chờ (vCenter khai báo trên máy này vẫn chạy)") if self.paused else "Web admin giao lại vCenter cho Influx Agent")
         if self.ok is not True:
             log("portal", f"Web admin giao {len(vcs)} vCenter / Proxmox cho collector '{cfg.get('collector', self.name)}'")
         self.ok = True

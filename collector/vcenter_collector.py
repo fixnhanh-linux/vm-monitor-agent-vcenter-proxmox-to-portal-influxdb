@@ -31,7 +31,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.4.2"
+AGENT_VERSION = "1.4.3"
 
 try:
     from pyVim.connect import SmartConnect, Disconnect
@@ -741,11 +741,14 @@ class Manager:
             if time.time() - last_fetch >= 30 or last_cfg is None:
                 last_fetch = time.time()
                 try:
-                    cfg = self.http("GET", "/api/v1/collector/config?name=" + urllib.parse.quote(self.name))
+                    cfg = self.http("GET", "/api/v1/collector/config?kind=portal&name=" + urllib.parse.quote(self.name))  # kind: web chon agent nao doc vCenter khi 2 agent dung chung key
                     if cfg.get("collector") and cfg["collector"] != self.name:
                         log("portal", f"Portal nhận diện collector này là '{cfg['collector']}' (theo API key)")
                         self.name = cfg["collector"]
                     last_cfg = cfg.get("vcenters", [])
+                    if cfg.get("paused", "") != getattr(self, "paused", ""):
+                        self.paused = cfg.get("paused", "")
+                        log("portal", (self.paused + " — agent này chạy chờ") if self.paused else "Web admin giao lại vCenter cho agent này")
                     self.apply(last_cfg)
                     handle_update(cfg)
                 except Exception as e:
