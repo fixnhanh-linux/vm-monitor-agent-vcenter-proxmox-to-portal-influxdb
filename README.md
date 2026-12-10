@@ -578,11 +578,13 @@ Mỗi vCenter / Proxmox chạy trong **một luồng riêng**, song song, trong 
 
 Đổi giá trị: thêm `VC_TIMEOUT=...` / `STALL_SECONDS=...` vào `.env` (Influx Agent: `.env.influx`) rồi `sudo ./setup.sh --upgrade`.
 
-### Tài nguyên container (v1.4.7)
+### Tài nguyên container (v1.4.7, áp dụng từ web: v1.4.8)
 
-Agent chạy Docker báo lên web admin RAM / CPU đang dùng so với giới hạn của chính container (đọc cgroup, giống `docker stats`). Trên web: Cài đặt → vCenter → Collector → cột **Máy** → chip **RAM … / …** (vàng ≥ 75%, đỏ ≥ 90%). Bấm vào để xem chi tiết, đề xuất tăng / giảm, chỉnh bằng nút **+ / −** (RAM bước 128 MB, CPU bước 0,5 nhân) rồi **Copy** lệnh chạy trên máy agent. Web không tự sửa máy agent.
+Agent chạy Docker báo lên web admin RAM / CPU đang dùng so với giới hạn của chính container (đọc cgroup, giống `docker stats`). Trên web: Cài đặt → vCenter → Collector → cột **Máy** → chip **RAM … / …** (vàng ≥ 75%, đỏ ≥ 90%). Bấm vào để xem chi tiết, đề xuất tăng / giảm, chỉnh bằng nút **+ / −** (RAM bước 128 MB, CPU bước 0,5 nhân).
 
-Lệnh ghi giới hạn vào `.env` cạnh `docker-compose.yml` rồi tạo lại container (dừng vài giây, giữ nguyên khi cập nhật agent):
+**Áp dụng từ web (agent v1.4.8+, cài bằng `setup.sh` có bộ cập nhật):** bấm **Áp dụng**. Bộ cập nhật trên máy agent chạy `docker update` ngay trên container đang chạy — **không khởi động lại**, agent vẫn lấy số liệu và đẩy InfluxDB / web liên tục — rồi ghi vào `.env` và `/etc/vm-monitor-agent/limits-*` để giữ khi cập nhật agent. Bộ cập nhật từ chối nếu RAM mới thấp hơn 1,3 lần RAM đang dùng (tránh container bị tắt vì hết RAM). Web chỉ gửi số RAM / CPU, không gửi lệnh.
+
+Agent cũ hơn: **Copy** lệnh chạy trên máy agent. Lệnh ghi giới hạn vào `.env` cạnh `docker-compose.yml` rồi tạo lại container (dừng vài giây, giữ nguyên khi cập nhật agent):
 
 | Agent | Biến trong `.env` | Mặc định |
 |---|---|---|

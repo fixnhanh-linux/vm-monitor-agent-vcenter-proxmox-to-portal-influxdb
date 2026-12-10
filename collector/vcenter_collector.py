@@ -33,7 +33,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.4.7"
+AGENT_VERSION = "1.4.8"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -124,6 +124,7 @@ UPD_REQUEST = os.environ.get("VMMON_UPDATE_REQUEST") or ("/app/data/update-reque
 UPD_STATUS = os.environ.get("VMMON_UPDATE_STATUS") or ("/app/update/status.json" if UPD_DOCKER else "/var/lib/vm-monitor-agent-update/status.json")
 _UPD_TAG = re.compile(r"^v\d{1,3}\.\d{1,3}\.\d{1,4}$")
 _UPD_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+_UPD_RES = re.compile(r"^(web|influx) [0-9]{3,5}m [0-9]{1,2}(\.[0-9]{1,2})?$")  # doi gioi han container: "web 768m 1.5"
 _UPD_DIR = re.compile(r"^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$")  # chuyen thu muc agent: chi cac thu muc nay
 
 
@@ -209,12 +210,16 @@ def handle_update(cfg):
     """Web admin yêu cầu cập nhật agent: ghi file yêu cầu (một lần cho mỗi yêu cầu)."""
     u = (cfg or {}).get("update") or {}
     tag, rid, move = str(u.get("tag") or ""), str(u.get("id") or ""), str(u.get("move") or "").rstrip("/")
-    if not _UPD_ID.match(rid) or (move and (len(move) > 200 or not _UPD_DIR.match(move))) or (not move and not _UPD_TAG.match(tag)):
+    res = str(u.get("res") or "")
+    if res:
+        if not _UPD_ID.match(rid) or not _UPD_RES.match(res):
+            return
+    elif not _UPD_ID.match(rid) or (move and (len(move) > 200 or not _UPD_DIR.match(move))) or (not move and not _UPD_TAG.match(tag)):
         return
     st = update_status()
     if not st["canUpdate"] or (st.get("update") or {}).get("id") == rid:
         return  # chưa cài bộ cập nhật, hoặc yêu cầu này đã xử lý
-    line = f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
+    line = f"res {rid} {res}\n" if res else f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
     try:
         with open(UPD_REQUEST, encoding="utf-8") as f:
             if f.read() == line:
@@ -226,7 +231,8 @@ def handle_update(cfg):
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(line)
         os.replace(tmp, UPD_REQUEST)
-        log("update", f"Web admin yêu cầu chuyển thư mục agent sang {move} — đã chuyển cho bộ cập nhật" if move
+        log("update", f"Web admin yeu cau doi gioi han container ({res}) - da chuyen cho bo cap nhat" if res
+            else f"Web admin yêu cầu chuyển thư mục agent sang {move} — đã chuyển cho bộ cập nhật" if move
             else f"Web admin yêu cầu cập nhật agent lên {tag} — đã chuyển cho bộ cập nhật")
     except OSError as e:
         log("update", f"Không ghi được yêu cầu cập nhật ({UPD_REQUEST}): {e}")

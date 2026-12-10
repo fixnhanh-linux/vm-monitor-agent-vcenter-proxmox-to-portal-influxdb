@@ -9,6 +9,8 @@
 #   4. agent khong chay lai duoc -> quay ve ban cu
 # Hoac "move <id> <thu muc moi>" (agent 1.4.5+): chuyen thu muc agent (chi duoi /opt, /home, /srv; thu muc moi
 #   phai chua co), chay setup.sh --upgrade tu thu muc moi; agent khong chay lai duoc -> chuyen ve thu muc cu.
+# Hoac "res <id> web|influx <RAM>m <CPU>" (agent 1.4.8+): doi gioi han RAM / CPU cua container bang docker update
+#   NGAY TREN CONTAINER DANG CHAY (khong khoi dong lai, agent van lay / day so lieu), roi ghi vao .env de giu khi cap nhat.
 # Ket qua: /var/lib/vm-monitor-agent-update/status.json (agent doc de bao ve web), log: update.log cung thu muc.
 set -uo pipefail
 umask 022
@@ -45,11 +47,17 @@ for f in "${REQS[@]}"; do
   rm -f "$f"
 done
 [ -n "$LINE" ] || { echo "Khong co yeu cau hop le"; exit 0; }
-MOVE=""
-read -r TAG RID A3 _ <<<"$LINE"
+MOVE="" RES=""
+read -r TAG RID A3 A4 A5 _ <<<"$LINE"
 if [ "$TAG" = move ]; then MOVE="${A3%/}"; TAG=""; fi
+if [ "$TAG" = res ]; then
+  TAG=""
+  if [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" =~ ^(web|influx)$ ]] && [[ "$A4" =~ ^[0-9]{3,5}m$ ]] && [[ "$A5" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]]; then
+    RES="$A3 $A4 $A5"
+  else RID=""; status failed "Yeu cau doi gioi han khong hop le"; exit 1; fi
+fi
 if ! [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] \
-   || { [ -z "$MOVE" ] && ! [[ "$TAG" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$ ]]; } \
+   || { [ -z "$MOVE" ] && [ -z "$RES" ] && ! [[ "$TAG" =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$ ]]; } \
    || { [ -n "$MOVE" ] && { [ "${#MOVE}" -gt 200 ] || ! [[ "$MOVE" =~ ^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$ ]]; }; }; then
   TAG="" RID=""; status failed "Yeu cau khong hop le"; exit 1
 fi
@@ -74,6 +82,34 @@ healthy() {  # cac agent da cai deu dang chay va chay dung ban $TAG
   done
   [ "$ok" = 1 ]
 }
+
+# ---------- doi gioi han container (khong khoi dong lai) ----------
+if [ -n "$RES" ]; then
+  TAG="$FROM"
+  read -r KIND MEM CPUS <<<"$RES"
+  if [ "$KIND" = web ]; then K=portal N=vm-monitor-agent VM=AGENT_MEM VC=AGENT_CPUS; else K=influx N=vm-monitor-influx-agent VM=INFLUX_AGENT_MEM VC=INFLUX_AGENT_CPUS; fi
+  [ "$(cat "/etc/vm-monitor-agent/mode-$K" 2>/dev/null)" = docker ] || { status failed "$N khong chay bang Docker - khong co gioi han container de doi"; exit 1; }
+  MB="${MEM%m}"
+  [ "$MB" -ge 128 ] && [ "$MB" -le 65536 ] || { status failed "RAM phai tu 128m den 65536m"; exit 1; }
+  NCPU="$(nproc 2>/dev/null || echo 1)"
+  awk -v c="$CPUS" -v n="$NCPU" 'BEGIN { exit !(c >= 0.25 && c <= n) }' || { status failed "CPU phai tu 0.25 den $NCPU (so nhan cua may)"; exit 1; }
+  [ "$(docker inspect -f '{{.State.Running}}' "$N" 2>/dev/null)" = true ] || { status failed "$N khong chay"; exit 1; }
+  # RAM dang dung (cgroup v2 / v1, tru page cache): khong ha gioi han xuong sat muc dang dung (container se bi tat vi het RAM)
+  USED="$(docker exec "$N" sh -c 'if [ -f /sys/fs/cgroup/memory.current ]; then c=$(cat /sys/fs/cgroup/memory.current); i=$(sed -n "s/^inactive_file //p" /sys/fs/cgroup/memory.stat); else c=$(cat /sys/fs/cgroup/memory/memory.usage_in_bytes); i=$(sed -n "s/^total_inactive_file //p" /sys/fs/cgroup/memory/memory.stat); fi; echo $(( c - ${i:-0} ))' 2>/dev/null)"
+  [[ "$USED" =~ ^[0-9]+$ ]] || USED=0
+  if [ $(( MB * 1048576 )) -lt $(( USED * 13 / 10 )) ]; then
+    status failed "RAM $MEM qua thap: container dang dung $(( USED / 1048576 )) MB (can it nhat 1,3 lan) - khong doi"; exit 1
+  fi
+  status running "Dang doi gioi han $N: RAM $MEM, CPU $CPUS"
+  OUT="$(docker update --memory "$MEM" --memory-swap "$(( MB * 2 ))m" --cpus "$CPUS" "$N" 2>&1)" \
+    || { status failed "docker update loi: $OUT"; exit 1; }
+  # giu khi cap nhat agent / tao lai container: compose doc $VM / $VC tu .env canh docker-compose.yml
+  E="$HERE/.env"; touch "$E"
+  sed -i "/^$VM=/d;/^$VC=/d" "$E" && printf '%s=%s\n%s=%s\n' "$VM" "$MEM" "$VC" "$CPUS" >> "$E"
+  echo "$CPUS $MEM" > "$(dirname "$CONF")/limits-$K"  # setup.sh lay lam mac dinh khi chay lai
+  status ok "Da doi gioi han $N: RAM $MEM, CPU $CPUS (khong khoi dong lai, agent van chay); da luu vao .env"
+  exit 0
+fi
 
 # ---------- chuyen thu muc agent ----------
 if [ -n "$MOVE" ]; then
