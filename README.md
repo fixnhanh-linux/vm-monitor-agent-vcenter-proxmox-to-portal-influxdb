@@ -498,6 +498,8 @@ Không cần sửa. Nếu sửa thì nhớ: YAML **bắt buộc thụt dòng đ�
 Windows chạy nền: log nằm trong `C:\VMMonitorAgent\data`, trạng thái xem trong Task Scheduler.
 
 - **Cách B:** log không có dòng lỗi, và định kỳ có dòng `Đã ghi N dòng`. Trong InfluxDB → *Data Explorer* → bucket `vm-monitor`, thấy các measurement `vsphere_vm_cpu` / `proxmox_vm_cpu` / `vm_agent` là có dữ liệu.
+
+Tag địa chỉ máy: vCenter ghi `vcenter=<địa chỉ vCenter>`. Proxmox (`proxmox_*`) ghi **`proxmox=<địa chỉ Proxmox>`** (từ agent v1.4.1), kèm `vcenter` cùng giá trị để truy vấn / dashboard cũ vẫn chạy. Lọc Proxmox theo `r["proxmox"]` chỉ thấy dữ liệu từ v1.4.1; dữ liệu trước đó lọc theo `r["vcenter"]`.
 - **Cách A:** khoảng 1 phút sau, VM của vCenter xuất hiện trên web admin. Ở *Cài đặt → vCenter*, collector hiện đang hoạt động.
 
 ## 9. Grafana + truy vấn Flux

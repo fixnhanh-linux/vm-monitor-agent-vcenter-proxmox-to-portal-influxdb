@@ -135,7 +135,7 @@ class InfluxSink:
         pf = self.platform(p.get("vcenter"))
         base = {"vcenter": p.get("vcenter"), "platform": pf, "dcname": p.get("datacenter"), "clustername": p.get("cluster"),
                 "esxhostname": p.get("esxiHost"), "vmname": p.get("name"), "source": p.get("name"), "guest": p.get("os"),
-                "site": p.get("site")}
+                "site": p.get("site"), "proxmox": p.get("vcenter") if pf == "proxmox" else None}  # Proxmox: tag riêng tên proxmox (vcenter giữ để tương thích)
         tags = tag_set(base)
         P = "proxmox_vm_" if pf == "proxmox" else "vsphere_vm_"
         mhz = num(p.get("cpuMhz"))
@@ -166,7 +166,8 @@ class InfluxSink:
                 continue
             pf = self.platform(h.get("vcenter"))
             base = {"vcenter": h.get("vcenter"), "platform": pf, "dcname": h.get("datacenter"), "clustername": h.get("cluster"),
-                    "esxhostname": h.get("name"), "source": h.get("name"), "site": h.get("site")}
+                    "esxhostname": h.get("name"), "source": h.get("name"), "site": h.get("site"),
+                    "proxmox": h.get("vcenter") if pf == "proxmox" else None}
             tags = tag_set(base)
             P = "proxmox_node_" if pf == "proxmox" else "vsphere_host_"
             self.push(f"{P}cpu,{tag_set({**base, 'cpu': 'instance-total'})} usage_average={ffloat(h.get('cpu'))},usagemhz_average={fint(h.get('cpuUsedMhz'))} {t}")
@@ -179,7 +180,8 @@ class InfluxSink:
         for d in (body or {}).get("datastores") or []:
             pf = self.platform(d.get("vcenter"))
             tags = tag_set({"vcenter": d.get("vcenter"), "platform": pf, "dcname": d.get("datacenter"), "dsname": d.get("name"),
-                            "source": d.get("name"), "site": d.get("site"), "disk": "instance-total"})
+                            "source": d.get("name"), "site": d.get("site"), "disk": "instance-total",
+                            "proxmox": d.get("vcenter") if pf == "proxmox" else None})
             meas = "proxmox_storage_disk" if pf == "proxmox" else "vsphere_datastore_disk"
             self.push(f"{meas},{tags} capacity_latest={fkb(d.get('capacity'))},used_latest={fkb(d.get('used'))},provisioned_latest={fkb(d.get('provisioned'))} {t}")
 
