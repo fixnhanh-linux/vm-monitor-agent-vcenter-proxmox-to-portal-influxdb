@@ -361,7 +361,8 @@ class PortalReporter:
                            "dropped": st.get("dropped", 0), "lastError": st.get("lastError") or ""},
                 "vcenters": [dict({k: c.status.get(k) for k in self.KEYS}, id="influx-" + str(c.cfg["host"]).lower())
                              for c in self.cols]
-                            + ([dict(st) for st in self.web.statuses()] if self.web else []), **vc.update_status()}
+                            + ([dict(st) for st in self.web.statuses()] if self.web else []),
+                "container": vc.safe_container_stats(), **vc.update_status()}
 
     def send(self):
         req = urllib.request.Request(self.url + "/api/v1/collector/status", data=json.dumps(self.body()).encode(), method="POST",

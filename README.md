@@ -578,6 +578,19 @@ Mỗi vCenter / Proxmox chạy trong **một luồng riêng**, song song, trong 
 
 Đổi giá trị: thêm `VC_TIMEOUT=...` / `STALL_SECONDS=...` vào `.env` (Influx Agent: `.env.influx`) rồi `sudo ./setup.sh --upgrade`.
 
+### Tài nguyên container (v1.4.7)
+
+Agent chạy Docker báo lên web admin RAM / CPU đang dùng so với giới hạn của chính container (đọc cgroup, giống `docker stats`). Trên web: Cài đặt → vCenter → Collector → cột **Máy** → chip **RAM … / …** (vàng ≥ 75%, đỏ ≥ 90%). Bấm vào để xem chi tiết, đề xuất tăng / giảm, chỉnh bằng nút **+ / −** (RAM bước 128 MB, CPU bước 0,5 nhân) rồi **Copy** lệnh chạy trên máy agent. Web không tự sửa máy agent.
+
+Lệnh ghi giới hạn vào `.env` cạnh `docker-compose.yml` rồi tạo lại container (dừng vài giây, giữ nguyên khi cập nhật agent):
+
+| Agent | Biến trong `.env` | Mặc định |
+|---|---|---|
+| Agent web | `AGENT_MEM`, `AGENT_CPUS` | `512m`, `1.0` |
+| Influx Agent | `INFLUX_AGENT_MEM`, `INFLUX_AGENT_CPUS` | `512m`, `1.0` |
+
+Log Docker tối đa 30 MB (10 MB × 3), `data/collector.log` 5 MB × 3. Agent chạy service (không Docker) không có giới hạn container.
+
 **Agent web + Influx Agent dùng chung API key** (v1.4.3+): web admin chọn agent nào đọc vCenter (Cài đặt → vCenter → Collector → ô *vCenter của key này do … đọc*). Agent được đặt chạy chờ ghi log một dòng và dừng các vCenter do web giao; agent bản cũ vẫn nhận như trước.
 
 **Máy đang chạy bản Docker cũ cài tay** (thư mục `/opt/vm-monitor-agent` có `.env`, `docker-compose.yml`): giải nén bản mới vào thư mục khác (vd `/opt/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb`), chạy `sudo ./setup.sh` → mục 1 → Enter hết. Từ v1.4.2 menu tự lấy địa chỉ web và API key từ `.env` cũ, tự gỡ container cũ `vm-monitor-agent`, và nhận cả `docker-compose` (bản tách rời) lẫn `docker compose`.

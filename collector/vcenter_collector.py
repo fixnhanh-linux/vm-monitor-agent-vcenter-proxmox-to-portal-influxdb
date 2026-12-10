@@ -33,7 +33,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.4.6"
+AGENT_VERSION = "1.4.7"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -137,6 +137,72 @@ def update_status():
     except Exception:
         return {"canUpdate": True}
     return {"canUpdate": True, "update": {k: str(s.get(k) or "")[:300] for k in ("state", "tag", "id", "from", "message", "at")}}
+
+
+# ---------- tai nguyen container (bao len web: RAM / CPU dang dung so voi gioi han) ----------
+_CPU_PREV = [0.0, 0.0]  # (thoi diem, giay CPU da dung)
+
+
+def _read(p):
+    try:
+        with open(p, encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _num(s):
+    try:
+        return int(s)
+    except Exception:
+        return 0
+
+
+def container_stats():
+    """{"docker": True, memUsed, memLimit, memPeak, cpuLimit, cpuPct, pids, pidsLimit} doc tu cgroup cua chinh container.
+    Chay service (khong Docker): {"docker": False}. memLimit / cpuLimit = 0: khong gioi han."""
+    if not os.path.exists("/.dockerenv"):
+        return {"docker": False}
+    g = "/sys/fs/cgroup"
+    out = {"docker": True}
+    if os.path.exists(g + "/memory.current"):  # cgroup v2
+        cur = _num(_read(g + "/memory.current"))
+        stat = dict(x.split() for x in _read(g + "/memory.stat").splitlines() if len(x.split()) == 2)
+        out["memUsed"] = max(0, cur - _num(stat.get("inactive_file", "0")))  # giong "docker stats"
+        mx = _read(g + "/memory.max")
+        out["memLimit"] = 0 if mx in ("", "max") else _num(mx)
+        out["memPeak"] = _num(_read(g + "/memory.peak"))
+        q = _read(g + "/cpu.max").split()
+        out["cpuLimit"] = round(_num(q[0]) / _num(q[1]), 2) if len(q) == 2 and q[0] != "max" and _num(q[1]) else 0
+        usage = _num(dict(x.split() for x in _read(g + "/cpu.stat").splitlines() if len(x.split()) == 2).get("usage_usec", "0")) / 1e6
+        out["pids"], pm = _num(_read(g + "/pids.current")), _read(g + "/pids.max")
+        out["pidsLimit"] = 0 if pm in ("", "max") else _num(pm)
+    else:  # cgroup v1
+        cur = _num(_read(g + "/memory/memory.usage_in_bytes"))
+        stat = dict(x.split() for x in _read(g + "/memory/memory.stat").splitlines() if len(x.split()) == 2)
+        out["memUsed"] = max(0, cur - _num(stat.get("total_inactive_file", "0")))
+        lim = _num(_read(g + "/memory/memory.limit_in_bytes"))
+        out["memLimit"] = 0 if lim <= 0 or lim >= 1 << 60 else lim
+        out["memPeak"] = _num(_read(g + "/memory/memory.max_usage_in_bytes"))
+        qu, pe = _num(_read(g + "/cpu/cpu.cfs_quota_us") or "-1"), _num(_read(g + "/cpu/cpu.cfs_period_us"))
+        out["cpuLimit"] = round(qu / pe, 2) if qu > 0 and pe else 0
+        usage = _num(_read(g + "/cpuacct/cpuacct.usage")) / 1e9
+        out["pids"], pm = _num(_read(g + "/pids/pids.current")), _read(g + "/pids/pids.max")
+        out["pidsLimit"] = 0 if pm in ("", "max") else _num(pm)
+    now = time.time()
+    if _CPU_PREV[0] and usage >= _CPU_PREV[1] and now > _CPU_PREV[0]:
+        cores = (usage - _CPU_PREV[1]) / (now - _CPU_PREV[0])  # so nhan dang dung (trung binh tu lan bao truoc)
+        out["cpuUsed"] = round(cores, 3)
+    _CPU_PREV[0], _CPU_PREV[1] = now, usage
+    out["cpuCount"] = os.cpu_count() or 0
+    return out
+
+
+def safe_container_stats():
+    try:
+        return container_stats()
+    except Exception as e:
+        return {"docker": os.path.exists("/.dockerenv"), "error": f"{type(e).__name__}: {e}"[:200]}
 
 
 def handle_update(cfg):
@@ -808,7 +874,7 @@ class Manager:
                 self.http("POST", "/api/v1/collector/status", {"collector": self.name, "host": self.hostname,
                                                                "version": f"agent {AGENT_VERSION}",
                                                                "dir": os.environ.get("AGENT_DIR", ""), "install": os.environ.get("AGENT_INSTALL", ""),
-                                                               "vcenters": self.statuses(), **update_status()})
+                                                               "vcenters": self.statuses(), "container": safe_container_stats(), **update_status()})
             except Exception:
                 pass
             time.sleep(10)
