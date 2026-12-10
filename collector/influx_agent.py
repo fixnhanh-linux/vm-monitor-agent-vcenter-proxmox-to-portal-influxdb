@@ -484,6 +484,10 @@ def main():
             if web and now - last_web >= 30:
                 last_web = now
                 web.sync()
+                try:
+                    web.watchdog()
+                except Exception as e:
+                    log("agent", f"watchdog: {type(e).__name__}: {e}")
             if reporter and now - last_portal >= 30 and now - last_web >= 3:
                 last_portal = now
                 threading.Thread(target=reporter.send, daemon=True).start()

@@ -567,6 +567,17 @@ Cập nhật không hỏi (cài lại + khởi động lại agent đang có, gi
 
 Từ v1.4.5 đổi thư mục được ngay trên web admin: Cài đặt → vCenter → Collector → cột Máy → **Đổi** (chỉ dưới `/opt`, `/home`, `/srv`, thư mục mới chưa tồn tại; lỗi thì tự về thư mục cũ).
 
+### Chống treo (v1.4.6)
+
+Mỗi vCenter / Proxmox chạy trong **một luồng riêng**, song song, trong cùng một container / service: vCenter này chậm hay lỗi không làm chậm vCenter khác. Từ v1.4.6 thêm:
+
+- **Timeout**: mỗi lệnh gọi vCenter / Proxmox chờ tối đa `VC_TIMEOUT` giây (mặc định 120), quá thì báo lỗi và thử lại.
+- **Tự khởi động lại luồng treo**: luồng của một kết nối kẹt quá `STALL_SECONDS` giây (mặc định 600) hoặc dừng bất thường thì agent tự khởi động lại riêng luồng đó; log ghi `Ket noi nay treo ... - khoi dong lai rieng no (lan N)`. Kết nối sai mật khẩu không bị khởi động lại (chờ sửa trên web).
+- Cả tiến trình chết thì Docker (`restart: unless-stopped`) / systemd (`Restart=always`) tự chạy lại.
+- Log không dấu, chữ cái đầu in hoa (dễ đọc trên mọi terminal, dễ `grep`).
+
+Đổi giá trị: thêm `VC_TIMEOUT=...` / `STALL_SECONDS=...` vào `.env` (Influx Agent: `.env.influx`) rồi `sudo ./setup.sh --upgrade`.
+
 **Agent web + Influx Agent dùng chung API key** (v1.4.3+): web admin chọn agent nào đọc vCenter (Cài đặt → vCenter → Collector → ô *vCenter của key này do … đọc*). Agent được đặt chạy chờ ghi log một dòng và dừng các vCenter do web giao; agent bản cũ vẫn nhận như trước.
 
 **Máy đang chạy bản Docker cũ cài tay** (thư mục `/opt/vm-monitor-agent` có `.env`, `docker-compose.yml`): giải nén bản mới vào thư mục khác (vd `/opt/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb`), chạy `sudo ./setup.sh` → mục 1 → Enter hết. Từ v1.4.2 menu tự lấy địa chỉ web và API key từ `.env` cũ, tự gỡ container cũ `vm-monitor-agent`, và nhận cả `docker-compose` (bản tách rời) lẫn `docker compose`.

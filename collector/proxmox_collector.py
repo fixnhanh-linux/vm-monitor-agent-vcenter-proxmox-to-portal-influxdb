@@ -336,7 +336,7 @@ class ProxmoxCollector:
             return
         logged_in = False
         while not self.stop.is_set():
-            started = time.time()
+            started = self.busy_since = time.time()
             try:
                 if not logged_in:
                     self.set_status("connecting", "Đang kết nối")
@@ -358,9 +358,11 @@ class ProxmoxCollector:
                 logged_in = False
                 if once:
                     return
+                self.busy_since = 0
                 self.stop.wait(backoff)
                 backoff = min(backoff * 2, 300)
                 continue
             if once:
                 break
+            self.busy_since = 0
             self.stop.wait(max(1, self.cfg["interval"] - (time.time() - started)))

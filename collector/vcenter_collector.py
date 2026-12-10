@@ -22,16 +22,24 @@ import getpass
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.4.5"
+AGENT_VERSION = "1.4.6"
+# Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
+# (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
+VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
+STALL_SECONDS = int(os.environ.get("STALL_SECONDS") or 600)
+# pyVmomi dò phiên bản vCenter bằng kết nối không có timeout: đặt timeout mặc định cho mọi socket của agent
+socket.setdefaulttimeout(VC_TIMEOUT)
 
 try:
     from pyVim.connect import SmartConnect, Disconnect
@@ -78,8 +86,18 @@ LOG_FILE = Path(os.environ.get("COLLECTOR_LOG") or Path(__file__).with_name("dat
 _log_lock = threading.Lock()
 
 
+_ASCII = str.maketrans({"đ": "d", "Đ": "D", "—": "-", "–": "-", "…": "...", "→": "->", "✓": "OK", "⚠": "!"})
+
+
+def plain(s):
+    """Log không dấu (dễ đọc trên mọi terminal / grep), chữ cái đầu in hoa."""
+    s = unicodedata.normalize("NFD", str(s).translate(_ASCII))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return s[:1].upper() + s[1:]
+
+
 def log(site, msg):
-    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [{site}] {msg}"
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [{plain(site)}] {plain(msg)}"
     print(line, flush=True)
     with _log_lock:  # ghi thêm ra data/collector.log (xoay vòng khi > 5 MB)
         try:
@@ -263,7 +281,7 @@ class Collector:
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         self.si = SmartConnect(host=self.cfg["host"], user=self.cfg["user"], pwd=self.cfg["password"],
-                               port=int(self.cfg["port"]), sslContext=ctx)
+                               port=int(self.cfg["port"]), sslContext=ctx, httpConnectionTimeout=VC_TIMEOUT)
         self.vc_version = self.si.content.about.fullName
         log(self.label, f"Đã kết nối {self.cfg['host']} — {self.vc_version}")
         pm = self.si.content.perfManager
@@ -640,7 +658,7 @@ class Collector:
             self.set_status("no_password", "Chưa có mật khẩu vCenter — nhập trong trang Cài đặt")
             return
         while not self.stop.is_set():
-            started = time.time()
+            started = self.busy_since = time.time()
             try:
                 if self.si is None:
                     self.set_status("connecting", "Đang kết nối")
@@ -657,11 +675,13 @@ class Collector:
                 self.disconnect()
                 if once:
                     return
+                self.busy_since = 0
                 self.stop.wait(backoff)
                 backoff = min(backoff * 2, 300)
                 continue
             if once:
                 break
+            self.busy_since = 0
             self.stop.wait(max(1, self.cfg["interval"] - (time.time() - started)))
         self.disconnect()
 
@@ -731,6 +751,28 @@ class Manager:
     def make(self, c):
         return make_collector(c)
 
+    def watchdog(self):
+        """Luồng một vCenter / Proxmox kẹt quá STALL_SECONDS hoặc chết bất thường: khởi động lại riêng luồng đó."""
+        now = time.time()
+        for vid, (col, th, sig) in list(self.running.items()):
+            busy = getattr(col, "busy_since", 0)
+            limit = max(STALL_SECONDS, float(col.cfg.get("interval") or 20) * 5)
+            stalled = th.is_alive() and bool(busy) and now - busy > limit  # luồng đã tự dừng (sai mật khẩu…) thì không tính
+            died = not th.is_alive() and not col.stop.is_set() and col.status.get("state") not in ("auth_failed", "no_password")
+            if not (stalled or died):
+                continue
+            n = getattr(col, "restarts", 0) + 1
+            why = f"treo {int(now - busy)} giây" if stalled else "luồng dừng bất thường"
+            log(col.label, f"Kết nối này {why} — khởi động lại riêng nó (lần {n}), các vCenter / Proxmox khác chạy tiếp")
+            col.stop.set()  # luồng cũ (nếu còn kẹt) tự thoát khi hết timeout, kết quả của nó bị bỏ
+            new = self.make(col.cfg)
+            new.restarts = n
+            new.set_status("connecting", f"Kết nối lại sau khi {why} (lần {n})")
+            new.status["restarts"] = n
+            t2 = threading.Thread(target=new.run, daemon=True)
+            t2.start()
+            self.running[vid] = (new, t2, sig)
+
     def statuses(self):
         out = [col.status for col, th, _ in self.running.values()]
         return out + list(self.extra.values())
@@ -738,7 +780,7 @@ class Manager:
     def loop(self):
         last_cfg = None
         last_fetch = 0
-        print(f"Collector '{self.name}': lấy danh sách vCenter từ portal {self.portal} (thêm / sửa trong trang Cài đặt)", flush=True)
+        print(plain(f"Collector '{self.name}': lấy danh sách vCenter từ portal {self.portal} (thêm / sửa trong trang Cài đặt)"), flush=True)
         while True:
             if time.time() - last_fetch >= 30 or last_cfg is None:
                 last_fetch = time.time()
@@ -758,6 +800,10 @@ class Manager:
                         log("portal", f"Chưa lấy được cấu hình từ portal ({e}) — dùng config.json, thử lại sau 30s")
                         last_cfg = read_local(self.local_path)[0]
                         self.apply(last_cfg)
+            try:
+                self.watchdog()
+            except Exception as e:
+                log("agent", f"watchdog: {type(e).__name__}: {e}")
             try:
                 self.http("POST", "/api/v1/collector/status", {"collector": self.name, "host": self.hostname,
                                                                "version": f"agent {AGENT_VERSION}",
@@ -801,7 +847,7 @@ def main():
                 sys.exit(f"Thiếu mật khẩu tài khoản HĐH cho guestOps: đặt VCENTER_GUEST_PASSWORD_{env_key(label)}")
             g["password"] = getpass.getpass(f"Mật khẩu tài khoản HĐH '{g['user']}' trên các VM Linux ({label}): ")
 
-    print(f"Collector: {len(vcs)} vCenter -> {vcs[0]['portal']}", flush=True)
+    print(plain(f"Collector: {len(vcs)} vCenter -> {vcs[0]['portal']}"), flush=True)
     threads = [threading.Thread(target=make_collector(c).run, args=(args.once, args.dry_run), daemon=True) for c in vcs]
     for t in threads:
         t.start()
