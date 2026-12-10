@@ -30,6 +30,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+# phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
+AGENT_VERSION = "1.3.0"
+
 try:
     from pyVim.connect import SmartConnect, Disconnect
     from pyVmomi import vim, vmodl
@@ -702,6 +705,7 @@ class Manager:
                         self.apply(last_cfg)
             try:
                 self.http("POST", "/api/v1/collector/status", {"collector": self.name, "host": self.hostname,
+                                                               "version": f"agent {AGENT_VERSION}",
                                                                "vcenters": self.statuses()})
             except Exception:
                 pass

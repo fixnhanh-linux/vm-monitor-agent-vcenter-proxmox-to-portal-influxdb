@@ -151,11 +151,13 @@ cd vm-monitor-agent-vcenter-proxmox-to-portal-influxdb
 | Linux | `sudo ./setup.sh` |
 | Windows (PowerShell **Run as Administrator**) | `powershell -ExecutionPolicy Bypass -File .\setup.ps1` |
 
-Linux chạy bằng service (không dùng Docker) thì cài Python trước:
+Linux chạy bằng service (không dùng Docker) cần Python 3 + venv. Máy chưa có thì menu hỏi **cài ngay** (Ubuntu / Debian / RHEL), hoặc tự cài trước:
 
 ```bash
 sudo apt install -y python3 python3-venv
 ```
+
+Menu `setup.sh` hiện chữ **tiếng Việt không dấu**, để terminal / font không có tiếng Việt (PuTTY, console cũ) vẫn đọc được.
 
 Màn hình menu:
 

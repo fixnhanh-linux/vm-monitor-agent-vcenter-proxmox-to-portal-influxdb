@@ -49,7 +49,7 @@ import vcenter_collector as vc  # noqa: E402  (đặt COLLECTOR_LOG trước khi
 from proxmox_collector import ProxmoxCollector  # noqa: E402
 
 log = vc.log
-VERSION = "1.2"
+VERSION = vc.AGENT_VERSION  # cùng phiên bản với bản phát hành repo agent
 
 
 # ---------- line protocol (giống lib/influx.js của portal) ----------
