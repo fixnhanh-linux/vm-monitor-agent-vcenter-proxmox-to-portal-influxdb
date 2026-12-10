@@ -33,7 +33,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.5.1"
+AGENT_VERSION = "1.5.2"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -433,18 +433,47 @@ class Collector:
                 raw = r.read()
                 return json.loads(raw) if raw else None
 
+        # vCenter 7+: /api/... trả thẳng dữ liệu. vCenter 6.x chỉ có /rest/com/vmware/cis/... và bọc kết quả trong {"value": ...}
+        rest = False
+        q = lambda s: urllib.parse.quote(str(s), safe=":")
+
+        def get(path, body=None):
+            if rest:
+                r = call("POST" if body is not None else "GET", path, body, sid=sid)
+                return r.get("value") if isinstance(r, dict) else r
+            return call("POST" if body is not None else "GET", path, body, sid=sid)
+
+        def ep(kind, x=None):  # đường dẫn theo kiểu API
+            if kind == "assoc":
+                return "/rest/com/vmware/cis/tagging/tag-association?~action=list-attached-objects-on-tags" if rest \
+                    else "/api/cis/tagging/tag-association?action=list-attached-objects-on-tags"
+            if rest:
+                return f"/rest/com/vmware/cis/tagging/{kind}" + (f"/id:{q(x)}" if x is not None else "")
+            return f"/api/cis/tagging/{kind}" + (f"/{q(x)}" if x is not None else "")
+
         sid = None
         try:
-            sid = call("POST", "/api/session", basic=True)
-            cats = {c: (call("GET", f"/api/cis/tagging/category/{c}", sid=sid) or {}).get("name", c) for c in call("GET", "/api/cis/tagging/category", sid=sid) or []}
-            tag_ids = call("GET", "/api/cis/tagging/tag", sid=sid) or []
+            try:
+                sid = call("POST", "/api/session", basic=True)
+            except urllib.error.HTTPError as e:
+                if e.code not in (404, 405):
+                    raise
+                sid = None
+            if not isinstance(sid, str):  # vCenter 6.x: không có /api (hoặc trả kiểu cũ) -> /rest
+                rest = True
+                r = call("POST", "/rest/com/vmware/cis/session", basic=True)
+                sid = r.get("value") if isinstance(r, dict) else r
+                if not isinstance(sid, str):
+                    raise ValueError("vCenter không trả session id cho API tag")
+            cats = {c: (get(ep("category", c)) or {}).get("name", c) for c in get(ep("category")) or []}
+            tag_ids = get(ep("tag")) or []
             names = {}
             for t in tag_ids:
-                d = call("GET", f"/api/cis/tagging/tag/{t}", sid=sid) or {}
+                d = get(ep("tag", t)) or {}
                 names[t] = f"{cats.get(d.get('category_id'), '?')}:{d.get('name', t)}"
             tags = {}
             for i in range(0, len(tag_ids), 100):
-                res = call("POST", "/api/cis/tagging/tag-association?action=list-attached-objects-on-tags", {"tag_ids": tag_ids[i:i + 100]}, sid=sid) or []
+                res = get(ep("assoc"), {"tag_ids": tag_ids[i:i + 100]}) or []
                 for item in res:
                     for obj in item.get("object_ids", []):
                         if obj.get("type") == "VirtualMachine":
@@ -462,7 +491,7 @@ class Collector:
         finally:
             if sid:
                 try:
-                    call("DELETE", "/api/session", sid=sid)
+                    call("DELETE", "/rest/com/vmware/cis/session" if rest else "/api/session", sid=sid)
                 except Exception:
                     pass
 
