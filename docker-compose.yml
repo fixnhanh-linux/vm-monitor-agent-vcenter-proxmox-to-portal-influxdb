@@ -2,6 +2,7 @@
 #   1. cp .env.example .env   rồi điền MONITOR_SERVER + MONITOR_TOKEN (API key tạo ở web admin: Cài đặt → vCenter → Thêm collector cho site ở xa)
 #   2. docker compose up -d   (lần đầu tự build image từ mã nguồn trong thư mục này; hoặc docker load -i vm-monitor-agent.tar)
 #   3. docker compose logs -f
+# ten project: setup.sh chay voi -p vm-monitor-agent (khong theo ten thu muc) - doi ten thu muc roi ./setup.sh --upgrade
 services:
   agent:
     image: vm-monitor-agent:latest

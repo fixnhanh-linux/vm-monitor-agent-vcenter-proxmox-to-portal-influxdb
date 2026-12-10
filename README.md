@@ -563,6 +563,8 @@ Agent trước v1.4.0 phải cập nhật bằng lệnh **một lần** như dư
 
 Cập nhật không hỏi (cài lại + khởi động lại agent đang có, giữ cấu hình): `sudo ./setup.sh --upgrade`.
 
+**Đổi tên / chuyển thư mục agent** (v1.4.4+): `mv` thư mục rồi `cd <thư mục mới> && sudo ./setup.sh --upgrade` là xong. Tên project Docker cố định (`vm-monitor-agent`, `vm-monitor-influx-agent`) nên không phụ thuộc tên thư mục; `--upgrade` tự gỡ container cũ trùng tên, ghi lại đường dẫn cho bộ cập nhật từ web, và agent báo thư mục mới lên web admin (cột Máy). Tự chạy compose bằng tay thì thêm `-p vm-monitor-agent` (hoặc `-p vm-monitor-influx-agent` với `docker-compose.influx.yml`).
+
 **Agent web + Influx Agent dùng chung API key** (v1.4.3+): web admin chọn agent nào đọc vCenter (Cài đặt → vCenter → Collector → ô *vCenter của key này do … đọc*). Agent được đặt chạy chờ ghi log một dòng và dừng các vCenter do web giao; agent bản cũ vẫn nhận như trước.
 
 **Máy đang chạy bản Docker cũ cài tay** (thư mục `/opt/vm-monitor-agent` có `.env`, `docker-compose.yml`): giải nén bản mới vào thư mục khác (vd `/opt/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb`), chạy `sudo ./setup.sh` → mục 1 → Enter hết. Từ v1.4.2 menu tự lấy địa chỉ web và API key từ `.env` cũ, tự gỡ container cũ `vm-monitor-agent`, và nhận cả `docker-compose` (bản tách rời) lẫn `docker compose`.

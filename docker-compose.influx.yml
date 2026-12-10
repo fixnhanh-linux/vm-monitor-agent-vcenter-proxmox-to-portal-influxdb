@@ -3,7 +3,7 @@
 #   2. cp .env.influx.example .env.influx               (điền INFLUX_TOKEN, VCENTER_PASSWORD_<SITE>)
 #   3. docker compose -f docker-compose.influx.yml run --rm influx-agent --test   (ghi thử 1 điểm)
 #   4. docker compose -f docker-compose.influx.yml up -d && docker compose -f docker-compose.influx.yml logs -f
-name: vm-monitor-influx-agent
+# ten project: setup.sh chay voi -p vm-monitor-influx-agent (khong theo ten thu muc)
 services:
   influx-agent:
     image: vm-monitor-agent:latest

@@ -31,7 +31,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.4.3"
+AGENT_VERSION = "1.4.4"
 
 try:
     from pyVim.connect import SmartConnect, Disconnect
@@ -759,6 +759,7 @@ class Manager:
             try:
                 self.http("POST", "/api/v1/collector/status", {"collector": self.name, "host": self.hostname,
                                                                "version": f"agent {AGENT_VERSION}",
+                                                               "dir": os.environ.get("AGENT_DIR", ""), "install": os.environ.get("AGENT_INSTALL", ""),
                                                                "vcenters": self.statuses(), **update_status()})
             except Exception:
                 pass

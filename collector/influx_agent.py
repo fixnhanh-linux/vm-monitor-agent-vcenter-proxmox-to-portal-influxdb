@@ -356,6 +356,7 @@ class PortalReporter:
     def body(self):
         st = self.sink.stats
         return {"collector": self.name, "host": socket.gethostname(), "version": f"influx-agent {VERSION}", "mode": "influx",
+                "dir": os.environ.get("AGENT_DIR", ""), "install": os.environ.get("AGENT_INSTALL", ""),
                 "influx": {"target": self.target, "written": st.get("written", 0), "pending": len(self.sink.buf),
                            "dropped": st.get("dropped", 0), "lastError": st.get("lastError") or ""},
                 "vcenters": [dict({k: c.status.get(k) for k in self.KEYS}, id="influx-" + str(c.cfg["host"]).lower())

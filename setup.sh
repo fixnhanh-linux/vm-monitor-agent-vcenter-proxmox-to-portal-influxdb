@@ -51,7 +51,14 @@ ask_secret() {
 yesno() { local a; read -rp "$1 [${2:-y}/$( [ "${2:-y}" = y ] && echo n || echo y )]: " a || [ -n "$a" ] || eof; a="${a:-${2:-y}}"; [[ "$a" =~ ^[YyCc] ]]; }
 
 # docker compose (plugin) hoac docker-compose (ban tach roi, may cu)
-dc() { if docker compose version >/dev/null 2>&1; then docker compose "$@"; else docker-compose "$@"; fi; }
+# ten project co dinh (khong theo ten thu muc) -> doi ten / chuyen thu muc agent roi ./setup.sh --upgrade la xong
+dc() {
+  local p=vm-monitor-agent a
+  for a in "$@"; do [ "$a" = "$INFLUX_COMPOSE" ] && p=vm-monitor-influx-agent; done
+  if docker compose version >/dev/null 2>&1; then docker compose -p "$p" "$@"; else docker-compose -p "$p" "$@"; fi
+}
+# ghi thu muc + kieu cai vao file env cua agent -> agent bao len web admin (cot May)
+stamp_dir() { setenv "$1" AGENT_DIR "$HERE"; setenv "$1" AGENT_INSTALL "$2"; }
 have_docker() { command -v docker >/dev/null 2>&1 && { docker compose version >/dev/null 2>&1 || docker-compose version >/dev/null 2>&1; }; }
 # ---------- gioi han tai nguyen (CPU / RAM) ----------
 limits_get() { if [ -f "$ETC/limits-$1" ]; then cat "$ETC/limits-$1"; else echo "1 512m"; fi; }
@@ -257,16 +264,19 @@ remove_updater() {
 upgrade_all() {
   local rc=0
   case "$(mode_of portal)" in
-    docker) install -d -o 10001 -m 755 "$HERE/data"; (cd "$HERE" && dc up -d --build) || rc=1 ;;
-    service) if install_code; then
+    docker) install -d -o 10001 -m 755 "$HERE/data"; old_container docker; stamp_dir "$HERE/.env" docker
+            (cd "$HERE" && dc up -d --build) || rc=1 ;;
+    service) stamp_dir "$ETC/portal.env" service
+             if install_code; then
                write_unit "$SVC_PORTAL" "VM Monitor collector (gui ve web admin)" "$ETC/portal.env" "$OPT/vcenter_collector.py" collector.log portal
                systemctl restart "$SVC_PORTAL" || rc=1
              else rc=1; fi ;;
   esac
   case "$(mode_of influx)" in
-    docker) install -d -o 10001 -m 755 "$HERE/data"
+    docker) install -d -o 10001 -m 755 "$HERE/data"; old_container docker vm-monitor-influx-agent; stamp_dir "$(influx_env)" docker
             (cd "$HERE" && dc -f "$INFLUX_COMPOSE" up -d --build --force-recreate) || rc=1 ;;
-    service) if install_code; then
+    service) stamp_dir "$(influx_env)" service
+             if install_code; then
                write_unit "$SVC_INFLUX" "VM Monitor Influx Agent (vCenter / Proxmox -> InfluxDB)" "$(influx_env)" "$OPT/influx_agent.py --config $(influx_cfg)" influx-agent.log influx
                systemctl restart "$SVC_INFLUX" || rc=1
              else rc=1; fi ;;
@@ -277,13 +287,17 @@ upgrade_all() {
 
 # ---------- 1. agent gui ve web admin ----------
 # container vm-monitor-agent khong thuoc thu muc nay (ban Docker cu cai tay): go di, agent moi thay the
-old_container() {
+# hoac thuoc project ten khac (ban truoc 1.4.4 dat ten project theo ten thu muc / da doi ten thu muc)
+old_container() {  # old_container <docker|service> [ten container]
+  local cn="${2:-vm-monitor-agent}" pj wd
   command -v docker >/dev/null 2>&1 || return 0
-  docker inspect vm-monitor-agent >/dev/null 2>&1 || return 0
-  local wd; wd="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' vm-monitor-agent 2>/dev/null)"
-  [ "$1" = docker ] && [ "$wd" = "$HERE" ] && return 0
-  warn "Go container cu vm-monitor-agent (${wd:-cai tay}) - agent moi ($1) thay the"
-  docker rm -f vm-monitor-agent >/dev/null 2>&1 || true
+  docker inspect "$cn" >/dev/null 2>&1 || return 0
+  pj="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$cn" 2>/dev/null)"
+  wd="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cn" 2>/dev/null)"
+  [ "$1" = docker ] && [ "$pj" = "$cn" ] && return 0
+  [ "$1" = docker ] && [ "$wd" = "$HERE" ] && echo "  Chuyen $cn sang ten project co dinh '$cn'" \
+    || warn "Go container cu $cn (${wd:-cai tay}) - agent moi ($1) thay the"
+  docker rm -f "$cn" >/dev/null 2>&1 || true
 }
 
 setup_portal() {
@@ -311,6 +325,7 @@ setup_portal() {
 
   [ "$mode" = service ] && { install_code || return; }
   old_container "$mode"
+  stamp_dir "$envf" "$mode"
   setenv "$envf" MONITOR_SERVER "$url"
   setenv "$envf" MONITOR_TOKEN "$key"
   setenv "$envf" MONITOR_INSECURE "$ins"
@@ -422,8 +437,9 @@ influx_start() {
     fi
     echo "Chua co vCenter / Proxmox tren may agent - agent se nhan cac vCenter / Proxmox giao tren web admin."
   fi
+  stamp_dir "$(influx_env)" "$(mode_of influx)"
   if [ "$(mode_of influx)" = docker ]; then
-    install -d -o 10001 -m 755 "$HERE/data"
+    install -d -o 10001 -m 755 "$HERE/data"; old_container docker vm-monitor-influx-agent
     (cd "$HERE" && dc -f "$INFLUX_COMPOSE" up -d --force-recreate) || { err "docker compose loi"; return; }
   else
     write_unit "$SVC_INFLUX" "VM Monitor Influx Agent (vCenter / Proxmox -> InfluxDB)" "$(influx_env)" \
@@ -508,7 +524,7 @@ show_logs() {  # show_logs portal|influx [dong]
 }
 restart_agent() {
   case "$(mode_of "$1")" in
-    docker) if [ "$1" = portal ]; then (cd "$HERE" && dc up -d --force-recreate); else influx_start; fi ;;
+    docker) if [ "$1" = portal ]; then old_container docker; (cd "$HERE" && dc up -d --force-recreate); else influx_start; fi ;;
     service) systemctl restart "$( [ "$1" = portal ] && echo $SVC_PORTAL || echo $SVC_INFLUX )" ;;
   esac
 }
