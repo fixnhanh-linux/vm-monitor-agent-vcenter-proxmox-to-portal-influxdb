@@ -597,6 +597,38 @@ Agent cài bằng Docker được cập nhật **cuốn chiếu** (bấm **Cập
 - Khi bị dừng (`docker stop` / `systemctl stop`), agent gửi xong vòng đọc đang chạy rồi mới thoát (chờ tối đa 30 giây). Agent chạy service (systemd) chỉ có phần này, nên vẫn gián đoạn vài giây khi cập nhật.
 - Muốn thay thẳng như trước (nhanh hơn nhưng mất khoảng 20–60 giây dữ liệu): `sudo NO_ROLL=1 ./setup.sh --upgrade`.
 
+### Quản lý agent từ web (v1.5.6)
+
+Trên web admin: **Cài đặt → vCenter → bảng Collector → nút Quản lý**. Cần agent v1.5.6+ cài trên Linux bằng `setup.sh`, có bộ cập nhật. Máy agent nhận yêu cầu trong khoảng 10–30 giây.
+
+- **Container / service đang chạy:** danh sách container (chính, tách theo vCenter `vc-*`, Influx Agent) hoặc service systemd, với trạng thái, RAM / CPU so với giới hạn, thời gian chạy và số lần khởi động lại. Danh sách cập nhật 30 giây 1 lần (timer `vm-monitor-agent-inventory`).
+- **Khởi động lại / Dừng / Chạy / Log** từng container hoặc service. Log hiện 200 dòng gần nhất.
+  - Container báo trạng thái về web không có nút Dừng: dừng thì web mất kết nối và không bật lại từ web được.
+  - Chỉ thao tác được container / service của agent; các container khác trên máy bị từ chối.
+- **Đổi kiểu cài Docker ↔ service:** giữ nguyên cấu hình. Kiểu mới chạy và gửi được dữ liệu rồi mới dừng kiểu cũ. Lệnh tay: `sudo ./setup.sh --switch portal|influx docker|service`.
+- **Gỡ agent:** gỡ agent gửi web, Influx Agent hoặc tất cả.
+  - Tuỳ chọn xoá luôn cấu hình (API key, mật khẩu, InfluxDB).
+  - Mã nguồn agent trong thư mục vẫn giữ.
+  - Lệnh tay: `sudo ./setup.sh --uninstall portal|influx|all [--purge]`.
+
+#### Chuyển collector sang server khác
+
+1. Bấm **Tạo lệnh chuyển sang server khác**. Máy cũ xuất cấu hình (`setup.sh --export`: file `.env`, `influx-agent.json`, giới hạn CPU / RAM, tách container) và gửi lên web admin.
+2. Web hiện lệnh cài dùng cho server mới, hết hạn sau 24 giờ. Chạy trên **server mới** bằng quyền root:
+
+   ```bash
+   curl -fsSL 'https://<web admin>/api/v1/collector/join/<mã>/install.sh' | sudo bash
+   # chọn kiểu khác với máy cũ:  ... | sudo bash -s -- --mode service
+   ```
+
+   Lệnh tải agent bản mới nhất từ GitHub về `/opt/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb`, rồi chạy `setup.sh --join`: cài cùng kiểu, cùng cấu hình. Server mới không có Docker thì tự cài kiểu service.
+3. Máy mới gửi được dữ liệu thì web giao máy cũ tự gỡ agent (gỡ cả cấu hình). Máy cũ im lặng thì máy mới thành collector chính.
+
+- Trong lúc chuyển, máy cũ vẫn chạy bình thường cho tới khi máy mới đã gửi dữ liệu, nên không mất dữ liệu.
+- Mỗi máy có mã riêng (`/etc/vm-monitor-agent/agent-id`). Web dựa vào mã này để phân biệt máy cũ và máy mới dù dùng chung API key.
+- Lệnh cài chứa mã dùng 1 lần, ai có lệnh cũng lấy được cấu hình (có API key, mật khẩu vCenter). Chỉ dán vào server mới, không gửi qua kênh công khai. Chưa dùng thì bấm **Huỷ chuyển**.
+- Web admin khởi động lại thì lệnh cài đã tạo mất hiệu lực: huỷ rồi tạo lại.
+
 ### Mỗi vCenter / Proxmox 1 container (v1.5.3)
 
 Agent gửi web admin chạy Docker có thể tách để **mỗi vCenter / Proxmox chạy trong 1 container riêng**, mỗi container có giới hạn RAM / CPU riêng. Khi tách, vCenter này chậm, treo hay hết RAM cũng không ảnh hưởng tới các vCenter khác.

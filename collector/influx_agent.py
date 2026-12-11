@@ -364,6 +364,12 @@ class PortalReporter:
                             + ([dict(st) for st in self.web.statuses()] if self.web else []),
                 "container": vc.safe_container_stats(), **vc.update_status()}
 
+    def http(self, method, path, body=None):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode() if body is not None else None, method=method,
+                                     headers={"content-type": "application/json", "authorization": f"Bearer {self.token}"})
+        with urllib.request.urlopen(req, context=vc.portal_ctx(), timeout=30) as r:
+            return json.loads(r.read() or b"{}")
+
     def send(self):
         req = urllib.request.Request(self.url + "/api/v1/collector/status", data=json.dumps(self.body()).encode(), method="POST",
                                      headers={"content-type": "application/json", "authorization": f"Bearer {self.token}"})
@@ -373,6 +379,8 @@ class PortalReporter:
             if self.ok is not True:
                 log("portal", f"Đã báo trạng thái về web admin {self.url} (collector '{got.get('collector', self.name)}')")
             self.ok = True
+            if not vc.ROLLING:
+                vc.upload_bundle(self.http, self.name)
         except urllib.error.HTTPError as e:
             if self.ok is not False:
                 log("portal", f"Web admin từ chối báo trạng thái: HTTP {e.code}" + (" — API key sai hoặc đã thu hồi" if e.code == 401 else ""))

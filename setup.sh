@@ -35,6 +35,7 @@ eof() { echo >&2; echo "${R}x Het dau vao (stdin da dong) - thoat${N}" >&2; exit
 # ask VAR "cau hoi" [mac dinh]
 ask() {
   local __v __d="${3:-}"
+  [ -n "${AUTO:-}" ] && { printf -v "$1" '%s' "$__d"; return 0; }  # AUTO=1: khong hoi, lay mac dinh (bo cap nhat / cai tu web)
   read -rp "$2${__d:+ [$__d]}: " __v || [ -n "$__v" ] || eof
   printf -v "$1" '%s' "${__v:-$__d}"
 }
@@ -49,7 +50,7 @@ ask_secret() {
   case "$__v" in *$'\n'*) err "Khong ho tro ky tu xuong dong"; return 1 ;; esac
   printf -v "$1" '%s' "$__v"
 }
-yesno() { local a; read -rp "$1 [${2:-y}/$( [ "${2:-y}" = y ] && echo n || echo y )]: " a || [ -n "$a" ] || eof; a="${a:-${2:-y}}"; [[ "$a" =~ ^[YyCc] ]]; }
+yesno() { [ -n "${AUTO:-}" ] && { [[ "${2:-y}" =~ ^[YyCc] ]]; return; }; local a; read -rp "$1 [${2:-y}/$( [ "${2:-y}" = y ] && echo n || echo y )]: " a || [ -n "$a" ] || eof; a="${a:-${2:-y}}"; [[ "$a" =~ ^[YyCc] ]]; }
 
 # docker compose (plugin) hoac docker-compose (ban tach roi, may cu)
 # ten project co dinh (khong theo ten thu muc) -> doi ten / chuyen thu muc agent roi ./setup.sh --upgrade la xong
@@ -61,7 +62,16 @@ dc() {
   if docker compose version >/dev/null 2>&1; then docker compose -p "$p" "$@"; else docker-compose -p "$p" "$@"; fi
 }
 # ghi thu muc + kieu cai vao file env cua agent -> agent bao len web admin (cot May)
-stamp_dir() { setenv "$1" AGENT_DIR "$HERE"; setenv "$1" AGENT_INSTALL "$2"; }
+stamp_dir() { setenv "$1" AGENT_DIR "$HERE"; setenv "$1" AGENT_INSTALL "$2"; setenv "$1" VMMON_AGENT_ID "$(agent_id)"; }
+# ma may agent (1.5.6+): web phan biet may cu / may moi khi chuyen collector sang server khac
+agent_id() {
+  local f="$ETC/agent-id"
+  install -d -m 750 "$ETC"
+  if ! [ -s "$f" ]; then
+    { tr -d '-' < /proc/sys/kernel/random/uuid 2>/dev/null || date +%s%N | sha256sum; } | tr -dc 'a-f0-9' | head -c 16 > "$f"; chmod 644 "$f"
+  fi
+  cat "$f"
+}
 have_docker() { command -v docker >/dev/null 2>&1 && { docker compose version >/dev/null 2>&1 || docker-compose version >/dev/null 2>&1; }; }
 # ---------- gioi han tai nguyen (CPU / RAM) ----------
 limits_get() { if [ -f "$ETC/limits-$1" ]; then cat "$ETC/limits-$1"; else echo "1 512m"; fi; }
@@ -100,11 +110,12 @@ delenv() { [ -f "$1" ] && { grep -v "^$2=" "$1" > "$1.tmp"; mv "$1.tmp" "$1"; ch
 getenv() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | tail -1 | tr -d '\r' | sed "s/^'\(.*\)'$/\1/"; }
 
 # ---------- python (may co python3, hoac muon python trong image agent) ----------
-pyrun() {  # pyrun <thu muc can mount> -- <tham so>; ma python doc tu stdin
-  local dir="$1"; shift
+pyrun() {  # pyrun <thu muc can mount[:thu muc khac...]> <tham so>; ma python doc tu stdin
+  local dir="$1" d vols=(); shift
   if command -v python3 >/dev/null 2>&1; then python3 - "$@"
   elif have_docker && docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    docker run --rm -i --user 0 -v "$dir:$dir" --entrypoint python "$IMAGE" - "$@"
+    local IFS=:; for d in $dir; do [ -n "$d" ] && vols+=(-v "$d:$d"); done; unset IFS
+    docker run --rm -i --user 0 "${vols[@]}" --entrypoint python "$IMAGE" - "$@"
   else err "Can python3 (hoac image $IMAGE) de sua influx-agent.json"; return 1; fi
 }
 
@@ -226,6 +237,27 @@ EOF
 UPD_ST=/var/lib/vm-monitor-agent-update
 install_updater() {
   [ -d /run/systemd/system ] || { warn "Khong co systemd - bo qua cap nhat agent tu web (cap nhat bang lenh)"; return 0; }
+  # danh sach container / service cua agent cho web (Cai dat -> vCenter / Proxmox -> Collector): 30 giay 1 lan
+  cat > /etc/systemd/system/vm-monitor-agent-inventory.service <<EOF
+[Unit]
+Description=VM Monitor Agent - danh sach container / service bao len web admin
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vm-monitor-agent-update --inventory
+EOF
+  cat > /etc/systemd/system/vm-monitor-agent-inventory.timer <<EOF
+[Unit]
+Description=VM Monitor Agent - danh sach container / service (30 giay)
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
   install -m 755 "$HERE/agent-update.sh" /usr/local/sbin/vm-monitor-agent-update || return 0
   printf 'HERE=%s\n' "$HERE" > "$ETC/updater.conf"; chmod 644 "$ETC/updater.conf"
   install -d -m 755 "$UPD_ST"
@@ -254,10 +286,13 @@ TimeoutStartSec=20min
 EOF
   systemctl daemon-reload
   systemctl enable vm-monitor-agent-update.path >/dev/null 2>&1; systemctl restart vm-monitor-agent-update.path
+  systemctl enable --now vm-monitor-agent-inventory.timer >/dev/null 2>&1 || true
+  /usr/local/sbin/vm-monitor-agent-update --inventory >/dev/null 2>&1 || true
 }
 remove_updater() {
-  systemctl disable --now vm-monitor-agent-update.path >/dev/null 2>&1
-  rm -f /etc/systemd/system/vm-monitor-agent-update.path /etc/systemd/system/vm-monitor-agent-update.service
+  systemctl disable --now vm-monitor-agent-update.path vm-monitor-agent-inventory.timer >/dev/null 2>&1
+  rm -f /etc/systemd/system/vm-monitor-agent-update.path /etc/systemd/system/vm-monitor-agent-update.service \
+        /etc/systemd/system/vm-monitor-agent-inventory.service /etc/systemd/system/vm-monitor-agent-inventory.timer
   rm -f /usr/local/sbin/vm-monitor-agent-update "$ETC/updater.conf"
   rm -rf /var/lib/vm-monitor-agent-update
   systemctl daemon-reload
@@ -656,20 +691,204 @@ restart_agent() {
   esac
 }
 pick_kind() { local k; ask k "Agent nao: 1 = gui web admin, 2 = Influx Agent" "${1:-1}"; [ "$k" = 2 ] && echo influx || echo portal; }
+# ---------- quan ly tu web (1.5.6+, bo cap nhat goi voi AUTO=1) ----------
+env_path() {  # env_path portal|influx docker|service
+  if [ "$1" = portal ]; then [ "$2" = docker ] && echo "$HERE/.env" || echo "$ETC/portal.env"
+  else [ "$2" = docker ] && echo "$HERE/.env.influx" || echo "$ETC/influx.env"; fi
+}
+json_path() { [ "$1" = docker ] && echo "$HERE/influx-agent.json" || echo "$ETC/influx-agent.json"; }
+uninstall_kind() {  # uninstall_kind portal|influx [1 = xoa ca cau hinh]
+  local k=$1 purge="${2:-0}" m s; m="$(mode_of "$k")"
+  [ -n "$m" ] || return 0
+  if [ "$m" = docker ]; then
+    if [ "$k" = portal ]; then (cd "$HERE" && dc down --remove-orphans); [ "$purge" = 1 ] && rm -f "$SPLIT_COMPOSE"
+    else (cd "$HERE" && dc -f "$INFLUX_COMPOSE" down); fi
+  else
+    [ "$k" = portal ] && s=$SVC_PORTAL || s=$SVC_INFLUX
+    systemctl disable --now "$s" 2>/dev/null; rm -f "/etc/systemd/system/$s.service"; systemctl daemon-reload
+  fi
+  if [ "$purge" = 1 ]; then
+    if [ "$k" = portal ]; then rm -f "$ETC/portal.env" "$HERE/.env"; else rm -f "$ETC/influx.env" "$ETC/influx-agent.json" "$HERE/.env.influx" "$HERE/influx-agent.json"; fi
+    rm -f "$ETC/limits-$k"
+  fi
+  set_mode "$k" ""
+}
+uninstall_auto() {  # --uninstall portal|influx|all [--purge]
+  local k kinds="$1" purge=0; [ "${2:-}" = --purge ] && purge=1
+  [ "$kinds" = all ] && kinds="portal influx"
+  for k in $kinds; do [ -n "$(mode_of "$k")" ] && { uninstall_kind "$k" "$purge"; ok "Da go agent $k"; }; done
+  if [ -z "$(mode_of portal)$(mode_of influx)" ]; then
+    remove_updater
+    [ "$purge" = 1 ] && rm -rf "$OPT" "$VAR" "$ETC/agent-id"
+  fi
+  return 0
+}
+ready_wait() {  # ready_wait docker <container> | service <unit> <tu-luc>: doi agent bao VMMON_READY (toi da 180 giay)
+  local i
+  for i in $(seq 1 60); do
+    if [ "$1" = docker ]; then docker logs "$2" 2>&1 | grep -q VMMON_READY && return 0
+    else journalctl -u "$2" --since "$3" -o cat --no-pager 2>/dev/null | grep -q VMMON_READY && return 0; fi
+    sleep 3
+  done
+  return 1
+}
+start_kind() {  # start_kind portal|influx docker|service : chay agent theo cau hinh da co o cho cua kieu do
+  local k=$1 m=$2 envf; envf="$(env_path "$k" "$m")"
+  stamp_dir "$envf" "$m"
+  if [ "$m" = service ]; then install_code || return 1; fi
+  if [ "$k" = portal ]; then
+    if [ "$m" = docker ]; then install -d -o 10001 -m 755 "$HERE/data"; (cd "$HERE" && dc up -d --build agent) || return 1
+    else
+      chgrp vmagent "$envf" 2>/dev/null; chmod 640 "$envf"
+      write_unit "$SVC_PORTAL" "VM Monitor collector (gui ve web admin)" "$envf" "$OPT/vcenter_collector.py" collector.log portal
+      systemctl enable "$SVC_PORTAL" >/dev/null 2>&1; systemctl restart "$SVC_PORTAL" || return 1
+    fi
+  else
+    if [ "$m" = docker ]; then install -d -o 10001 -m 755 "$HERE/data"; chmod 644 "$(json_path docker)"; chmod 600 "$envf"
+      (cd "$HERE" && dc -f "$INFLUX_COMPOSE" up -d --build --force-recreate) || return 1
+    else
+      chown root:vmagent "$(json_path service)" "$envf"; chmod 640 "$(json_path service)" "$envf"
+      write_unit "$SVC_INFLUX" "VM Monitor Influx Agent (vCenter / Proxmox -> InfluxDB)" "$envf" "$OPT/influx_agent.py --config $(json_path service)" influx-agent.log influx
+      systemctl enable "$SVC_INFLUX" >/dev/null 2>&1; systemctl restart "$SVC_INFLUX" || return 1
+    fi
+  fi
+}
+switch_kind() {  # --switch portal|influx docker|service : doi kieu cai, giu cau hinh; chay kieu moi truoc, san sang roi moi dung kieu cu
+  local k=$1 to=$2 from t0 svc cn; from="$(mode_of "$k")"
+  [ -n "$from" ] || { err "Agent $k chua cai"; return 1; }
+  [ "$from" = "$to" ] && { ok "Agent $k da chay kieu $to"; return 0; }
+  [ "$to" = docker ] && ! have_docker && { err "May chua co Docker (docker compose) - khong doi sang Docker duoc"; return 1; }
+  [ "$k" = portal ] && { svc=$SVC_PORTAL; cn=vm-monitor-agent; } || { svc=$SVC_INFLUX; cn=vm-monitor-influx-agent; }
+  local src dst; src="$(env_path "$k" "$from")"; dst="$(env_path "$k" "$to")"
+  [ -f "$src" ] || { err "Khong thay cau hinh $src"; return 1; }
+  install -d -m 750 "$ETC"; cp -f "$src" "$dst"; chmod 600 "$dst"
+  [ "$k" = influx ] && cp -f "$(json_path "$from")" "$(json_path "$to")"
+  if [ "$k" = portal ] && [ "$to" = docker ]; then  # gioi han container lay theo gioi han service dang dung
+    local lim; lim="$(limits_get portal)"; setenv "$dst" AGENT_CPUS "${lim% *}"; setenv "$dst" AGENT_MEM "${lim#* }"
+  fi
+  t0="$(date '+%F %T')"
+  echo "Chay agent $k kieu $to (song song kieu $from cu)..."
+  if ! start_kind "$k" "$to"; then
+    err "Khong chay duoc agent $k kieu $to - giu nguyen kieu $from"
+    if [ "$to" = docker ]; then [ "$k" = portal ] && (cd "$HERE" && dc down) || (cd "$HERE" && dc -f "$INFLUX_COMPOSE" down); else systemctl disable --now "$svc" 2>/dev/null; rm -f "/etc/systemd/system/$svc.service"; systemctl daemon-reload; fi
+    [ "$dst" != "$src" ] && rm -f "$dst"; return 1
+  fi
+  if [ "$to" = docker ]; then ready_wait docker "$cn"; else ready_wait service "$svc" "$t0"; fi || warn "Agent $k kieu $to chua bao san sang sau 180 giay - van dung kieu cu"
+  echo "Dung agent $k kieu $from..."
+  if [ "$from" = docker ]; then
+    if [ "$k" = portal ]; then (cd "$HERE" && dc down --remove-orphans); rm -f "$SPLIT_COMPOSE"; else (cd "$HERE" && dc -f "$INFLUX_COMPOSE" down); fi
+  else systemctl disable --now "$svc" 2>/dev/null; rm -f "/etc/systemd/system/$svc.service"; systemctl daemon-reload; fi
+  [ "$src" != "$dst" ] && rm -f "$src"
+  [ "$k" = influx ] && [ "$(json_path "$from")" != "$(json_path "$to")" ] && rm -f "$(json_path "$from")"
+  set_mode "$k" "$to"
+  install_updater
+  ok "Da doi agent $k sang kieu $to (khong mat du lieu: kieu moi chay truoc, san sang roi moi dung kieu cu)"
+}
+EXPORT_PY='
+import json, os, re, sys
+out = sys.argv[1]
+b = {"v": 1, "kinds": {}}
+def env(p):
+    d = {}
+    if not os.path.exists(p): return d
+    for ln in open(p, encoding="utf-8"):
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", ln.rstrip(chr(13) + chr(10)))
+        if not m: continue
+        k, v = m.groups()
+        if len(v) >= 2 and v[0] == v[-1] == chr(39): v = v[1:-1]
+        if k not in ("AGENT_DIR", "AGENT_INSTALL", "VMMON_AGENT_ID"): d[k] = v
+    return d
+for it in sys.argv[2:]:
+    kind, mode, envf, jsonf, lim, split = it.split("|")
+    o = {"mode": mode, "env": env(envf), "limits": lim, "split": split == "1"}
+    if jsonf and os.path.exists(jsonf): o["json"] = json.load(open(jsonf, encoding="utf-8"))
+    b["kinds"][kind] = o
+with open(out, "w", encoding="utf-8") as f: json.dump(b, f)
+'
+export_bundle() {  # --export: cau hinh cac agent tren may nay -> bundle.json trong thu muc du lieu cua agent (agent gui len web roi xoa)
+  local items=() k m sp tmp="$HERE/data/.bundle.tmp"
+  install -d -o 10001 -m 755 "$HERE/data"
+  for k in portal influx; do
+    m="$(mode_of "$k")"; [ -n "$m" ] || continue
+    sp=0; [ "$k" = portal ] && [ -f "$SPLIT_COMPOSE" ] && sp=1
+    items+=("$k|$m|$(env_path "$k" "$m")|$( [ "$k" = influx ] && json_path "$m")|$(limits_get "$k")|$sp")
+  done
+  [ "${#items[@]}" -gt 0 ] || { err "Chua cai agent nao"; return 1; }
+  pyrun "$HERE" "$tmp" "${items[@]}" <<<"$EXPORT_PY" || { err "Khong xuat duoc cau hinh"; return 1; }
+  chmod 600 "$tmp"
+  if [ "$(mode_of portal)" = docker ] || [ "$(mode_of influx)" = docker ]; then cp -f "$tmp" "$HERE/data/bundle.json"; chown 10001 "$HERE/data/bundle.json"; chmod 600 "$HERE/data/bundle.json"; fi
+  if [ "$(mode_of portal)" = service ] || [ "$(mode_of influx)" = service ]; then install -d -o vmagent -g vmagent -m 750 "$VAR"; cp -f "$tmp" "$VAR/bundle.json"; chown vmagent "$VAR/bundle.json"; chmod 600 "$VAR/bundle.json"; fi
+  rm -f "$tmp"
+  ok "Da xuat cau hinh ${#items[@]} agent - agent dang gui len web admin"
+}
+JOIN_PY='
+import json, os, sys
+src, want, here, etc = sys.argv[1:5]
+docker_ok = sys.argv[5] == "1"
+b = json.load(open(src, encoding="utf-8"))
+b = b.get("bundle", b)
+def wenv(p, d):
+    with open(p, "w", encoding="utf-8") as f:
+        for k, v in d.items():
+            v = str(v).replace(chr(10), " ")
+            f.write((f"{k}={v}" if chr(39) in v else f"{k}={chr(39)}{v}{chr(39)}") + chr(10))
+    os.chmod(p, 0o600)
+os.makedirs(etc, exist_ok=True)
+for kind in ("portal", "influx"):
+    o = (b.get("kinds") or {}).get(kind)
+    if not o: continue
+    mode = want or o.get("mode") or "docker"
+    if mode == "docker" and not docker_ok: mode = "service"
+    if kind == "portal": envf = here + "/.env" if mode == "docker" else etc + "/portal.env"
+    else: envf = here + "/.env.influx" if mode == "docker" else etc + "/influx.env"
+    env = dict(o.get("env") or {})
+    lim = str(o.get("limits") or "1 512m").split()
+    if len(lim) == 2:
+        open(etc + "/limits-" + kind, "w").write(" ".join(lim) + chr(10))
+        if mode == "docker":
+            p = "AGENT" if kind == "portal" else "INFLUX_AGENT"
+            env.setdefault(p + "_CPUS", lim[0]); env.setdefault(p + "_MEM", lim[1])
+    wenv(envf, env)
+    if kind == "influx":
+        jp = here + "/influx-agent.json" if mode == "docker" else etc + "/influx-agent.json"
+        with open(jp, "w", encoding="utf-8") as f: json.dump(o.get("json") or {"vcenters": []}, f, ensure_ascii=False, indent=2)
+    print(kind, mode, "1" if o.get("split") else "0")
+'
+join_bundle() {  # --join <url web /api/v1/collector/join/...> [--insecure] [--mode docker|service]: cai agent theo cau hinh may cu
+  local url=$1 insecure=0 want="" tmp k m sp rc=0 dk=0
+  shift; while [ $# -gt 0 ]; do case "$1" in --insecure) insecure=1 ;; --mode) want="${2:-}"; shift ;; esac; shift; done
+  [ -z "$want" ] || [ "$want" = docker ] || [ "$want" = service ] || { err "--mode docker | service"; return 1; }
+  [ -z "$(mode_of portal)$(mode_of influx)" ] || { err "May nay da cai agent ($(mode_of portal) $(mode_of influx)) - go truoc: sudo ./setup.sh (muc 8)"; return 1; }
+  command -v curl >/dev/null 2>&1 || { err "Can curl"; return 1; }
+  have_docker && dk=1
+  [ "$want" = docker ] && [ "$dk" = 0 ] && { err "May chua co Docker (docker compose)"; return 1; }
+  install -d -m 750 "$ETC"; install -d -o 10001 -m 755 "$HERE/data"
+  tmp="$HERE/data/.join.tmp"; : > "$tmp"; chmod 600 "$tmp"
+  local ko=(); [ "$insecure" = 1 ] && ko=(-k)
+  curl -fsS "${ko[@]}" -m 30 -o "$tmp" "$url" || { err "Khong lay duoc cau hinh tu web admin ($url) - lenh het han hoac da dung?"; rm -f "$tmp"; return 1; }
+  if ! command -v python3 >/dev/null 2>&1 && [ "$dk" = 1 ] && ! docker image inspect "$IMAGE" >/dev/null 2>&1; then (cd "$HERE" && dc build) || true; fi
+  local plan; plan="$(pyrun "$HERE:$ETC" "$tmp" "$want" "$HERE" "$ETC" "$dk" <<<"$JOIN_PY")" || { err "Cau hinh tu web admin khong hop le"; rm -f "$tmp"; return 1; }
+  rm -f "$tmp"
+  [ -n "$plan" ] || { err "Cau hinh tu web admin khong co agent nao"; return 1; }
+  while read -r k m sp; do
+    [ -n "$k" ] || continue
+    echo; echo "${B}Cai agent $k ($m)${N}"
+    set_mode "$k" "$m"
+    if start_kind "$k" "$m"; then ok "Agent $k dang chay ($m)"
+      [ "$k" = portal ] && [ "$m" = docker ] && [ "$sp" = 1 ] && { split_on || warn "Chua tach duoc container theo vCenter - bam Tach tren web sau"; }
+    else err "Khong chay duoc agent $k"; set_mode "$k" ""; rc=1; fi
+  done <<<"$plan"
+  install_updater
+  [ "$rc" = 0 ] && ok "Xong - web admin se tu go agent o may cu khi may nay da gui du lieu"
+  return $rc
+}
+
 uninstall() {
   local k; k="$(pick_kind)"
   [ -n "$(mode_of "$k")" ] || { warn "$k chua cai"; return; }
   yesno "Go agent $k ($(mode_of "$k"))?" n || return
-  if [ "$(mode_of "$k")" = docker ]; then
-    if [ "$k" = portal ]; then (cd "$HERE" && dc down); else (cd "$HERE" && dc -f "$INFLUX_COMPOSE" down); fi
-  else
-    local s; [ "$k" = portal ] && s=$SVC_PORTAL || s=$SVC_INFLUX
-    systemctl disable --now "$s" 2>/dev/null; rm -f "/etc/systemd/system/$s.service"; systemctl daemon-reload
-  fi
-  if yesno "Xoa luon cau hinh + mat khau da luu cua agent nay?" n; then
-    if [ "$k" = portal ]; then rm -f "$ETC/portal.env" "$HERE/.env"; else rm -f "$ETC/influx.env" "$ETC/influx-agent.json" "$HERE/.env.influx" "$HERE/influx-agent.json"; fi
-  fi
-  set_mode "$k" ""
+  local pg=0; yesno "Xoa luon cau hinh + mat khau da luu cua agent nay?" n && pg=1
+  uninstall_kind "$k" "$pg"
   [ -z "$(mode_of portal)$(mode_of influx)" ] && remove_updater
   if [ -z "$(mode_of portal)$(mode_of influx)" ] && [ -d "$OPT" ] && yesno "Khong con agent dang service nao - xoa $OPT va $VAR?" n; then
     rm -rf "$OPT" "$VAR"
@@ -681,6 +900,12 @@ uninstall() {
 case "${1:-}" in
   --split) split_on; exit $? ;;
   --unsplit) split_off; exit $? ;;
+  --uninstall) [[ "${2:-}" =~ ^(portal|influx|all)$ ]] || { err "--uninstall portal|influx|all [--purge]"; exit 1; }; AUTO=1 uninstall_auto "$2" "${3:-}"; exit $? ;;
+  --switch) [[ "${2:-}" =~ ^(portal|influx)$ ]] && [[ "${3:-}" =~ ^(docker|service)$ ]] || { err "--switch portal|influx docker|service"; exit 1; }
+            AUTO=1 switch_kind "$2" "$3"; exit $? ;;
+  --export) export_bundle; exit $? ;;
+  --join) [ -n "${2:-}" ] || { err "--join <dia chi web admin>/api/v1/collector/join/<ma> [--insecure] [--mode docker|service]"; exit 1; }
+          shift; AUTO=1 join_bundle "$@"; exit $? ;;
 esac
 if [ "${1:-}" = --upgrade ]; then
   [ -n "$(mode_of portal)$(mode_of influx)" ] || { err "Chua cai agent nao"; exit 1; }

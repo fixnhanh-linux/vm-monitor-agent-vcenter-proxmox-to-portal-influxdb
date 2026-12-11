@@ -34,7 +34,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.5.5"
+AGENT_VERSION = "1.5.6"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -127,6 +127,14 @@ _UPD_TAG = re.compile(r"^v\d{1,3}\.\d{1,3}\.\d{1,4}$")
 _UPD_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 _UPD_RES = re.compile(r"^(web|influx|vc-[a-z0-9-]{1,40}) [0-9]{3,5}m [0-9]{1,2}(\.[0-9]{1,2})?$")  # doi gioi han container: "web 768m 1.5"
 _UPD_DIR = re.compile(r"^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$")  # chuyen thu muc agent: chi cac thu muc nay
+# quan ly tu web (1.5.6+): khoi dong lai / dung / chay / xem log tung container / service cua agent, go agent, doi kieu cai,
+# xuat cau hinh de chuyen sang may khac, may cu tu go khi may moi da chay
+_UPD_CTL = re.compile(r"^(restart|stop|start|logs) (vm-monitor-agent(-vc-[a-z0-9-]{1,40})?|vm-monitor-influx-agent|vm-monitor-collector)$")
+_UPD_UNINST = re.compile(r"^(portal|influx|all) (keep|purge)$")
+_UPD_SWITCH = re.compile(r"^(portal|influx) (docker|service)$")
+AGENT_ID = os.environ.get("VMMON_AGENT_ID", "").strip()[:40]  # setup.sh ghi khi cai: phan biet may cu / may moi khi chuyen collector
+UPD_DIR_ST = os.path.dirname(UPD_STATUS)
+BUNDLE_FILE = os.path.join(os.path.dirname(UPD_REQUEST), "bundle.json")  # bo cap nhat xuat cau hinh (chuyen sang may khac)
 
 
 def update_status():
@@ -138,7 +146,46 @@ def update_status():
         return {"canUpdate": False}
     except Exception:
         return {"canUpdate": True}
-    return {"canUpdate": True, "update": {k: str(s.get(k) or "")[:300] for k in ("state", "tag", "id", "from", "message", "at")}}
+    out = {"canUpdate": True, "update": {k: str(s.get(k) or "")[:300] for k in ("state", "tag", "id", "from", "message", "at")}}
+    return {**out, **mgmt_status(str(s.get("id") or ""))}
+
+
+def _json_file(p, max_age):
+    try:
+        if time.time() - os.path.getmtime(p) > max_age:
+            return None
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def mgmt_status(cur_id=""):
+    """Gui kem trang thai: ma may agent, da san sang chua, danh sach container / service (bo cap nhat ghi 30 giay 1 lan),
+    log vua lay theo yeu cau tu web."""
+    o = {"agentId": AGENT_ID, "ready": _READY["done"]}
+    inv = _json_file(os.path.join(UPD_DIR_ST, "containers.json"), 180)
+    if isinstance(inv, dict) and isinstance(inv.get("items"), list):
+        o["containers"] = inv["items"][:40]
+        o["containersAt"] = inv.get("at")
+    lg = _json_file(os.path.join(UPD_DIR_ST, "logs.json"), 600)
+    if isinstance(lg, dict) and cur_id and lg.get("id") == cur_id:
+        o["logs"] = {"id": cur_id, "target": str(lg.get("target") or "")[:80], "at": lg.get("at"), "text": str(lg.get("text") or "")[-40000:]}
+    return o
+
+
+def upload_bundle(http, name):
+    """Bo cap nhat da xuat cau hinh (web bam Chuyen sang server khac): gui len web roi xoa file."""
+    try:
+        if not os.path.exists(BUNDLE_FILE):
+            return
+        with open(BUNDLE_FILE, encoding="utf-8") as f:
+            b = json.load(f)
+        http("POST", "/api/v1/collector/bundle", {"collector": name, "agentId": AGENT_ID, "bundle": b})
+        os.remove(BUNDLE_FILE)
+        log("update", "Da gui cau hinh agent len web admin (de cai sang may moi)")
+    except Exception as e:
+        log("update", f"Chua gui duoc cau hinh len web admin: {type(e).__name__}: {e}")
 
 
 # ---------- tai nguyen container (bao len web: RAM / CPU dang dung so voi gioi han) ----------
@@ -247,7 +294,33 @@ def handle_update(cfg):
     u = (cfg or {}).get("update") or {}
     tag, rid, move = str(u.get("tag") or ""), str(u.get("id") or ""), str(u.get("move") or "").rstrip("/")
     res, split = str(u.get("res") or ""), str(u.get("split") or "")
-    if split:
+    ctl, uninst, switch = str(u.get("ctl") or ""), str(u.get("uninstall") or ""), str(u.get("switch") or "")
+    export, retire = bool(u.get("export")), str(u.get("retire") or "")
+    mg = ""
+    if retire:  # chuyen collector xong: chi may cu (dung ma may) tu go
+        if not AGENT_ID or retire != AGENT_ID or not _UPD_ID.match(rid):
+            return
+        mg = f"retire {rid}"
+    elif ctl:
+        if not _UPD_ID.match(rid) or not _UPD_CTL.match(ctl):
+            return
+        a, t = ctl.split(" ", 1)
+        mg = f"logs {rid} {t} 200" if a == "logs" else f"ctl {rid} {a} {t}"
+    elif uninst:
+        if not _UPD_ID.match(rid) or not _UPD_UNINST.match(uninst):
+            return
+        mg = f"uninstall {rid} {uninst}"
+    elif switch:
+        if not _UPD_ID.match(rid) or not _UPD_SWITCH.match(switch):
+            return
+        mg = f"switch {rid} {switch}"
+    elif export:
+        if not _UPD_ID.match(rid):
+            return
+        mg = f"export {rid}"
+    if mg:
+        pass
+    elif split:
         if not _UPD_ID.match(rid) or split not in ("on", "off"):
             return
     elif res:
@@ -258,7 +331,7 @@ def handle_update(cfg):
     st = update_status()
     if not st["canUpdate"] or (st.get("update") or {}).get("id") == rid:
         return  # chưa cài bộ cập nhật, hoặc yêu cầu này đã xử lý
-    line = f"split {rid} {split}\n" if split else f"res {rid} {res}\n" if res else f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
+    line = f"{mg}\n" if mg else f"split {rid} {split}\n" if split else f"res {rid} {res}\n" if res else f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
     try:
         with open(UPD_REQUEST, encoding="utf-8") as f:
             if f.read() == line:
@@ -270,7 +343,8 @@ def handle_update(cfg):
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(line)
         os.replace(tmp, UPD_REQUEST)
-        log("update", f"Web admin yeu cau {'tach moi vCenter 1 container' if split == 'on' else 'gop lai 1 container'} - da chuyen cho bo cap nhat" if split
+        log("update", f"Web admin yeu cau: {mg} - da chuyen cho bo cap nhat" if mg
+            else f"Web admin yeu cau {'tach moi vCenter 1 container' if split == 'on' else 'gop lai 1 container'} - da chuyen cho bo cap nhat" if split
             else f"Web admin yeu cau doi gioi han container ({res}) - da chuyen cho bo cap nhat" if res
             else f"Web admin yêu cầu chuyển thư mục agent sang {move} — đã chuyển cho bộ cập nhật" if move
             else f"Web admin yêu cầu cập nhật agent lên {tag} — đã chuyển cho bộ cập nhật")
@@ -962,6 +1036,8 @@ class Manager:
                                                                "vcenters": self.statuses(), "container": safe_container_stats(),
                                                                "instance": SPLIT_INSTANCE, "split": sorted(SPLIT_SKIP), **update_status()})
                 mark_ready(self.statuses(), last_cfg is not None)
+                if not SPLIT_INSTANCE and not ROLLING:
+                    upload_bundle(self.http, self.name)
             except Exception:
                 pass
             time.sleep(10)
