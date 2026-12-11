@@ -22,6 +22,7 @@ import getpass
 import json
 import os
 import re
+import signal
 import socket
 import ssl
 import sys
@@ -33,7 +34,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.5.4"
+AGENT_VERSION = "1.5.5"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -223,8 +224,26 @@ def split_keep(vid):
     return (not SPLIT_ONLY or vid in SPLIT_ONLY) and vid not in SPLIT_SKIP
 
 
+# setup.sh --upgrade (Docker): container tam "<ten>-next" chay ban moi song song voi ban cu, bao VMMON_READY khi da day du lieu
+# -> moi thay container chinh, khong mat diem du lieu. Container tam khong nhan yeu cau cap nhat / doi gioi han.
+ROLLING = os.environ.get("VMMON_ROLLING") == "1"
+_READY = {"done": False, "at": time.time()}
+
+
+def mark_ready(statuses, extra_ok=True):
+    """In VMMON_READY (1 lan) khi moi vCenter / Proxmox da xong vong doc dau tien (khong con 'connecting') va da gui duoc."""
+    if _READY["done"] or not extra_ok or time.time() - _READY["at"] < 5:
+        return
+    if any((s or {}).get("state") == "connecting" for s in statuses):
+        return
+    _READY["done"] = True
+    print(f"VMMON_READY agent {AGENT_VERSION}: {len(statuses)} vCenter / Proxmox da doc + gui xong vong dau", flush=True)
+
+
 def handle_update(cfg):
     """Web admin yêu cầu cập nhật agent: ghi file yêu cầu (một lần cho mỗi yêu cầu)."""
+    if ROLLING:
+        return
     u = (cfg or {}).get("update") or {}
     tag, rid, move = str(u.get("tag") or ""), str(u.get("id") or ""), str(u.get("move") or "").rstrip("/")
     res, split = str(u.get("res") or ""), str(u.get("split") or "")
@@ -909,6 +928,8 @@ class Manager:
             print(plain(f"Container rieng '{SPLIT_INSTANCE}': chi doc {', '.join(sorted(SPLIT_ONLY))}"), flush=True)
         elif SPLIT_SKIP:
             print(plain(f"Da tach {len(SPLIT_SKIP)} vCenter / Proxmox sang container rieng - container nay doc cac vCenter con lai"), flush=True)
+        if ROLLING:
+            print("Container tam khi cap nhat: chay song song ban cu, khong nhan yeu cau cap nhat", flush=True)
         while True:
             if time.time() - last_fetch >= 30 or last_cfg is None:
                 last_fetch = time.time()
@@ -940,9 +961,19 @@ class Manager:
                                                                "dir": os.environ.get("AGENT_DIR", ""), "install": os.environ.get("AGENT_INSTALL", ""),
                                                                "vcenters": self.statuses(), "container": safe_container_stats(),
                                                                "instance": SPLIT_INSTANCE, "split": sorted(SPLIT_SKIP), **update_status()})
+                mark_ready(self.statuses(), last_cfg is not None)
             except Exception:
                 pass
             time.sleep(10)
+
+    def shutdown(self, wait=25):
+        """docker stop / systemctl stop (SIGTERM): dung nhan vong moi, cho vong doc dang chay gui xong roi moi thoat."""
+        for col, th, _ in list(self.running.values()):
+            col.stop.set()
+        end = time.time() + wait
+        for col, th, _ in list(self.running.values()):
+            th.join(max(0.1, end - time.time()))
+        log("agent", "Da dung (SIGTERM) - vong doc dang chay da gui xong")
 
 
 def main():
@@ -966,10 +997,13 @@ def main():
         return
 
     if not (args.once or args.dry_run or args.local):
+        # docker stop / systemctl stop gui SIGTERM: thoat em - vong doc dang chay gui xong roi moi thoat
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+        m = Manager(args.config)
         try:
-            Manager(args.config).loop()
+            m.loop()
         except KeyboardInterrupt:
-            pass
+            m.shutdown()
         return
 
     vcs = load_config(args.config)

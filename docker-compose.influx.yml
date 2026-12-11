@@ -14,6 +14,7 @@ services:
     cpus: ${INFLUX_AGENT_CPUS:-1.0}
     mem_limit: ${INFLUX_AGENT_MEM:-512m}
     pids_limit: 200
+    stop_grace_period: 30s   # docker stop: cho vong doc dang chay gui xong (agent thoat em khi SIGTERM)
     env_file: .env.influx
     environment:
       COLLECTOR_LOG: /app/data/influx-agent.log

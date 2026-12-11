@@ -494,6 +494,8 @@ def main():
                 threading.Thread(target=reporter.send, daemon=True).start()
             time.sleep(5)
             now = time.time()
+            if not args.dry_run:  # cap nhat cuon chieu: bao san sang khi vong doc dau da ghi het vao InfluxDB
+                vc.mark_ready([col.status for col in cols] + (web.statuses() if web else []), not sink.buf)
             if now - last_hb >= 60:
                 last_hb = now
                 sink.heartbeat([col.status for col in cols] + ([dict(st, platform=st.get("platform") or "") for st in web.statuses()] if web else []))

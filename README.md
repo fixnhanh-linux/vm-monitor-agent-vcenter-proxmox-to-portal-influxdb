@@ -582,6 +582,21 @@ Mỗi vCenter / Proxmox chạy trong **một luồng riêng**, song song, trong 
 
 Từ v1.5.0, agent và web admin dùng chung số phiên bản: web v1.5.0 đi với agent v1.5.0, web v1.5.1 đi với agent v1.5.1… (trước đó agent 1.4.x, web 1.2.x đánh số riêng).
 
+### Cập nhật agent không mất dữ liệu (v1.5.5)
+
+Agent cài bằng Docker được cập nhật **cuốn chiếu** (bấm **Cập nhật agent** trên web hoặc chạy `sudo ./setup.sh --upgrade`), nên dữ liệu gửi lên web admin và InfluxDB không bị đứt quãng:
+
+1. Build image mới trong khi container cũ vẫn chạy.
+2. Chạy container tạm `<tên>-next` bằng bản mới, song song với bản cũ.
+3. Container tạm đọc và gửi xong vòng đầu (log có dòng `VMMON_READY`) thì mới thay container chính.
+4. Container chính mới gửi được dữ liệu thì dừng container tạm.
+
+- **Nếu bản mới lỗi** (thoát ngay khi chạy): container cũ vẫn chạy, image quay về bản cũ, việc cập nhật báo lỗi.
+- **Nếu đang tách mỗi vCenter 1 container:** các container được cập nhật lần lượt, mỗi lần một cái.
+- Trong lúc chạy chồng (vài chục giây), InfluxDB có thể nhận thêm vài điểm trùng của cùng VM và cùng chỉ số; biểu đồ không bị sai.
+- Khi bị dừng (`docker stop` / `systemctl stop`), agent gửi xong vòng đọc đang chạy rồi mới thoát (chờ tối đa 30 giây). Agent chạy service (systemd) chỉ có phần này, nên vẫn gián đoạn vài giây khi cập nhật.
+- Muốn thay thẳng như trước (nhanh hơn nhưng mất khoảng 20–60 giây dữ liệu): `sudo NO_ROLL=1 ./setup.sh --upgrade`.
+
 ### Mỗi vCenter / Proxmox 1 container (v1.5.3)
 
 Agent gửi web admin chạy Docker có thể tách để **mỗi vCenter / Proxmox chạy trong 1 container riêng**, mỗi container có giới hạn RAM / CPU riêng. Khi tách, vCenter này chậm, treo hay hết RAM cũng không ảnh hưởng tới các vCenter khác.

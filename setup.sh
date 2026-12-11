@@ -264,11 +264,76 @@ remove_updater() {
 }
 
 # Cap nhat khong hoi (bo cap nhat goi sau khi da thay ma moi): cai lai + chay lai cac agent dang co, giu cau hinh
+# ---------- cap nhat cuon chieu (Docker): khong mat diem du lieu ----------
+# 1. build image moi trong khi container cu van chay
+# 2. container tam <ten>-next chay ban moi song song (cung cau hinh, VMMON_ROLLING=1: khong nhan yeu cau cap nhat)
+# 3. container tam bao VMMON_READY (vong doc dau da gui xong) -> moi thay container chinh; ban moi loi -> giu ban cu
+# 4. container chinh moi bao VMMON_READY -> dung container tam (thoat em, gui not vong dang doc)
+# NO_ROLL=1 sudo ./setup.sh --upgrade: thay thang nhu truoc (nhanh hon, mat ~20-60 giay du lieu)
+ROLL_WAIT="${ROLL_WAIT:-180}"
+roll_ready() {  # roll_ready <container> <giay>: 0 = san sang, 1 = het gio, 2 = container da dung
+  local i
+  for i in $(seq 1 $(( $2 / 3 ))); do
+    [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ] || return 2
+    docker logs "$1" 2>&1 | grep -q VMMON_READY && return 0
+    sleep 3
+  done
+  return 1
+}
+roll_one() {  # roll_one <service> <container> [co --force-recreate]   (file compose: mang CF)
+  local svc=$1 cn=$2 fr="${3:-}" nx="$2-next" r
+  docker rm -f "$nx" >/dev/null 2>&1 || true
+  if [ -n "${NO_ROLL:-}" ] || [ "$(docker inspect -f '{{.State.Running}}' "$cn" 2>/dev/null)" != true ]; then
+    dc ${CF[@]+"${CF[@]}"} up -d --no-build $fr "$svc"; return
+  fi
+  echo "  $cn: chay ban moi song song ($nx), cho vong doc dau gui xong..."
+  if ! dc ${CF[@]+"${CF[@]}"} run -d --no-deps --name "$nx" -e VMMON_ROLLING=1 "$svc" >/dev/null; then
+    warn "Khong chay duoc container tam - thay thang $cn"; dc ${CF[@]+"${CF[@]}"} up -d --no-build $fr "$svc"; return
+  fi
+  roll_ready "$nx" "$ROLL_WAIT"; r=$?
+  if [ "$r" = 2 ]; then
+    err "Ban moi dung ngay khi chay ($nx) - giu nguyen $cn ban cu. Log:"; docker logs --tail 15 "$nx" 2>&1 | sed 's/^/    /'
+    docker rm -f "$nx" >/dev/null 2>&1
+    docker tag vm-monitor-agent:prev vm-monitor-agent:latest 2>/dev/null || true  # image latest ve lai ban dang chay
+    return 1
+  fi
+  [ "$r" = 1 ] && warn "$nx chua bao san sang sau ${ROLL_WAIT}s (vCenter cham / khong vao duoc?) - van thay $cn"
+  if ! dc ${CF[@]+"${CF[@]}"} up -d --no-build $fr "$svc"; then docker rm -f "$nx" >/dev/null 2>&1; return 1; fi
+  if [ "$r" = 0 ]; then
+    roll_ready "$cn" "$ROLL_WAIT"; [ $? = 0 ] || warn "$cn moi chua bao san sang sau ${ROLL_WAIT}s - van dung container tam"
+  fi
+  docker stop -t 30 "$nx" >/dev/null 2>&1; docker rm -f "$nx" >/dev/null 2>&1
+  docker tag vm-monitor-agent:latest vm-monitor-agent:good 2>/dev/null || true
+  ok "$cn: da len ban moi (cap nhat cuon chieu, khong mat diem du lieu)"
+}
+keep_image() {  # :prev = image cua container dang chay (ban moi loi thi tra latest ve day); khong tag duoc -> ban chay tot gan nhat (:good)
+  local id; id="$(docker inspect -f '{{.Image}}' "$1" 2>/dev/null)"
+  { [ -n "$id" ] && docker tag "$id" vm-monitor-agent:prev 2>/dev/null; } || docker tag vm-monitor-agent:good vm-monitor-agent:prev 2>/dev/null || true
+}
+roll_portal() {  # agent web + cac container tach theo vCenter, lan luot tung cai
+  local CF=() rc=0 s c
+  keep_image vm-monitor-agent
+  (cd "$HERE" && dc build) || return 1
+  cd "$HERE" || return 1
+  roll_one agent vm-monitor-agent || rc=1
+  if [ "$rc" = 0 ] && [ -f "$SPLIT_COMPOSE" ]; then
+    while read -r s c; do [ -n "$c" ] && { roll_one "$s" "$c" || rc=1; }; done < <(awk '/^  [a-z0-9-]+:/{s=$1; sub(":","",s)} /container_name:/{print s, $2}' "$SPLIT_COMPOSE")
+  fi
+  [ "$rc" = 0 ] && dc up -d --no-build --remove-orphans >/dev/null 2>&1
+  return $rc
+}
+roll_influx() {
+  local CF=(-f "$INFLUX_COMPOSE")
+  keep_image vm-monitor-influx-agent
+  (cd "$HERE" && dc ${CF[@]+"${CF[@]}"} build) || return 1
+  cd "$HERE" && roll_one influx-agent vm-monitor-influx-agent --force-recreate
+}
+
 upgrade_all() {
   local rc=0
   case "$(mode_of portal)" in
     docker) install -d -o 10001 -m 755 "$HERE/data"; old_container docker; stamp_dir "$HERE/.env" docker
-            (cd "$HERE" && dc up -d --build) || rc=1 ;;
+            roll_portal || rc=1 ;;
     service) stamp_dir "$ETC/portal.env" service
              if install_code; then
                write_unit "$SVC_PORTAL" "VM Monitor collector (gui ve web admin)" "$ETC/portal.env" "$OPT/vcenter_collector.py" collector.log portal
@@ -277,7 +342,7 @@ upgrade_all() {
   esac
   case "$(mode_of influx)" in
     docker) install -d -o 10001 -m 755 "$HERE/data"; old_container docker vm-monitor-influx-agent; stamp_dir "$(influx_env)" docker
-            (cd "$HERE" && dc -f "$INFLUX_COMPOSE" up -d --build --force-recreate) || rc=1 ;;
+            roll_influx || rc=1 ;;
     service) stamp_dir "$(influx_env)" service
              if install_code; then
                write_unit "$SVC_INFLUX" "VM Monitor Influx Agent (vCenter / Proxmox -> InfluxDB)" "$(influx_env)" "$OPT/influx_agent.py --config $(influx_cfg)" influx-agent.log influx
@@ -538,6 +603,7 @@ split_on() {
     cpus: \${${envk}_CPUS:-1.0}
     mem_limit: \${${envk}_MEM:-512m}
     pids_limit: 200
+    stop_grace_period: 30s
     env_file: .env
     environment:
       VMMON_ONLY: "$id"
