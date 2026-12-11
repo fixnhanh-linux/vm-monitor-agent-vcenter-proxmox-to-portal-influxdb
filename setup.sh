@@ -62,7 +62,9 @@ dc() {
   if docker compose version >/dev/null 2>&1; then docker compose -p "$p" "$@"; else docker-compose -p "$p" "$@"; fi
 }
 # ghi thu muc + kieu cai vao file env cua agent -> agent bao len web admin (cot May)
-stamp_dir() { setenv "$1" AGENT_DIR "$HERE"; setenv "$1" AGENT_INSTALL "$2"; setenv "$1" VMMON_AGENT_ID "$(agent_id)"; }
+stamp_dir() { setenv "$1" AGENT_DIR "$HERE"; setenv "$1" AGENT_INSTALL "$2"; setenv "$1" VMMON_AGENT_ID "$(agent_id)"; setenv "$1" VMMON_HOST "$(host_name)"; }
+# ten may that (trong Docker, hostname la ma container)
+host_name() { hostname -f 2>/dev/null | grep -E '^[A-Za-z0-9._-]{1,100}$' || hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-' | head -c 100; }
 # ma may agent (1.5.6+): web phan biet may cu / may moi khi chuyen collector sang server khac
 agent_id() {
   local f="$ETC/agent-id"
@@ -796,7 +798,7 @@ def env(p):
         if not m: continue
         k, v = m.groups()
         if len(v) >= 2 and v[0] == v[-1] == chr(39): v = v[1:-1]
-        if k not in ("AGENT_DIR", "AGENT_INSTALL", "VMMON_AGENT_ID"): d[k] = v
+        if k not in ("AGENT_DIR", "AGENT_INSTALL", "VMMON_AGENT_ID", "VMMON_HOST"): d[k] = v
     return d
 for it in sys.argv[2:]:
     kind, mode, envf, jsonf, lim, split = it.split("|")

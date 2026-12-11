@@ -633,6 +633,7 @@ Trên web admin: **Cài đặt → vCenter → bảng Collector → nút Quản 
 
 Agent gửi web admin chạy Docker có thể tách để **mỗi vCenter / Proxmox chạy trong 1 container riêng**, mỗi container có giới hạn RAM / CPU riêng. Khi tách, vCenter này chậm, treo hay hết RAM cũng không ảnh hưởng tới các vCenter khác.
 
+- **Mặc định tự tách (web v1.5.7+):** agent gửi web admin chạy Docker (1.5.3+, có bộ cập nhật) được web tự tách mỗi vCenter / Proxmox 1 container riêng, trong khoảng 1 phút sau khi có vCenter. Thêm, xoá hay chuyển vCenter thì container riêng cũng tự tạo hoặc gỡ theo. Bấm **Gộp lại 1 container** thì web giữ gộp và không tự tách nữa; bấm **Tách** để bật lại. Agent chạy service (systemd) không tách được, vẫn chạy chung 1 tiến trình.
 - **Trên web:** Cài đặt → vCenter / Proxmox → Collector → chip **RAM** → **Tách mỗi vCenter / Proxmox 1 container** (cần agent 1.5.3+ có bộ cập nhật). Trong cùng hộp thoại có nút **Tách lại** (lấy danh sách vCenter mới nhất) và **Gộp lại 1 container**, và mỗi container có ô **Áp dụng** RAM / CPU riêng. Đổi giới hạn không khởi động lại container.
 - **Bằng lệnh:** `sudo ./setup.sh --split`, gộp lại bằng `sudo ./setup.sh --unsplit`, hoặc dùng mục **9** trong menu.
 

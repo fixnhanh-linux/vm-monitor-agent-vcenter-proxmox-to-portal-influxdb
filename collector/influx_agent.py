@@ -309,7 +309,7 @@ class WebConfig(vc.Manager):
 
     def __init__(self, portal, token, name, sink):
         self.portal, self.token, self.sink = portal.rstrip("/"), token, sink
-        self.hostname = socket.gethostname()
+        self.hostname = os.environ.get("VMMON_HOST", "").strip()[:100] or socket.gethostname()
         self.name = name
         self.running, self.extra = {}, {}
         self.ok = None
@@ -355,7 +355,7 @@ class PortalReporter:
 
     def body(self):
         st = self.sink.stats
-        return {"collector": self.name, "host": socket.gethostname(), "version": f"influx-agent {VERSION}", "mode": "influx",
+        return {"collector": self.name, "host": self.hostname, "version": f"influx-agent {VERSION}", "mode": "influx",
                 "dir": os.environ.get("AGENT_DIR", ""), "install": os.environ.get("AGENT_INSTALL", ""),
                 "influx": {"target": self.target, "written": st.get("written", 0), "pending": len(self.sink.buf),
                            "dropped": st.get("dropped", 0), "lastError": st.get("lastError") or ""},

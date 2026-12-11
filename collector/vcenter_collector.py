@@ -34,7 +34,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.5.6"
+AGENT_VERSION = "1.5.7"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -917,7 +917,7 @@ class Manager:
         except Exception:
             common = {}
         import socket
-        self.hostname = socket.gethostname()
+        self.hostname = os.environ.get("VMMON_HOST", "").strip()[:100] or socket.gethostname()
         self.name = os.environ.get("COLLECTOR_NAME") or common.get("name") or self.hostname
         self.running = {}   # id -> (Collector, Thread, signature)
         self.extra = {}     # id -> status cho vCenter không chạy (tắt / thiếu mật khẩu)
