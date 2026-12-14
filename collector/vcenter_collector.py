@@ -34,7 +34,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.5.8"
+AGENT_VERSION = "1.5.9"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -125,11 +125,11 @@ UPD_REQUEST = os.environ.get("VMMON_UPDATE_REQUEST") or ("/app/data/update-reque
 UPD_STATUS = os.environ.get("VMMON_UPDATE_STATUS") or ("/app/update/status.json" if UPD_DOCKER else "/var/lib/vm-monitor-agent-update/status.json")
 _UPD_TAG = re.compile(r"^v\d{1,3}\.\d{1,3}\.\d{1,4}$")
 _UPD_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
-_UPD_RES = re.compile(r"^(web|influx|vc-[a-z0-9-]{1,40}) [0-9]{3,5}m [0-9]{1,2}(\.[0-9]{1,2})?$")  # doi gioi han container: "web 768m 1.5"
+_UPD_RES = re.compile(r"^(web|influx|[a-z0-9][a-z0-9-]{0,39}) [0-9]{3,5}m [0-9]{1,2}(\.[0-9]{1,2})?$")  # doi gioi han container: "web 768m 1.5"
 _UPD_DIR = re.compile(r"^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$")  # chuyen thu muc agent: chi cac thu muc nay
 # quan ly tu web (1.5.6+): khoi dong lai / dung / chay / xem log tung container / service cua agent, go agent, doi kieu cai,
 # xuat cau hinh de chuyen sang may khac, may cu tu go khi may moi da chay
-_UPD_CTL = re.compile(r"^(restart|stop|start|logs) (vm-monitor-agent(-vc-[a-z0-9-]{1,40})?|vm-monitor-influx-agent|vm-monitor-collector)$")
+_UPD_CTL = re.compile(r"^(restart|stop|start|logs) (vm-monitor-agent(-[a-z0-9][a-z0-9-]{0,39})?|vm-monitor-influx-agent|vm-monitor-collector)$")
 _UPD_UNINST = re.compile(r"^(portal|influx|all) (keep|purge)$")
 _UPD_SWITCH = re.compile(r"^(portal|influx) (docker|service)$")
 AGENT_ID = os.environ.get("VMMON_AGENT_ID", "").strip()[:40]  # setup.sh ghi khi cai: phan biet may cu / may moi khi chuyen collector
@@ -261,8 +261,18 @@ SPLIT_SKIP = {x for x in os.environ.get("VMMON_SKIP", "").split(",") if x.strip(
 SPLIT_INSTANCE = re.sub(r"[^a-z0-9-]", "", os.environ.get("VMMON_INSTANCE", "").lower())[:40]
 
 
-def split_slug(vid):
-    """Ten container / instance cho mot vCenter: vc-<id> (chu thuong, so, -)."""
+SLUG_RESERVED = {"next", "influx", "web", "portal", "collector"}  # ten container da dung: vm-monitor-agent-next ...
+
+
+def split_slug(vid, host=""):
+    """Ten container rieng vm-monitor-agent-<ten> (1.5.9+): theo dia chi vCenter / Proxmox - pool16.example.lan -> pool16,
+    IP 10.20.0.10 -> 10-20-0-10. Khong dat duoc (trung ten da dung, dia chi la) -> vc-<id> nhu ban cu."""
+    h = re.sub(r"^[a-z]+://", "", str(host or "").strip().lower()).split("/")[0]
+    m = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$", h)
+    s = m.group(1) if m else h if h.count(":") > 1 else h.split(".")[0].split(":")[0]
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:40].strip("-")
+    if s and s not in SLUG_RESERVED and re.match(r"^[a-z0-9][a-z0-9-]{0,39}$", s):
+        return s
     s = re.sub(r"[^a-z0-9]+", "-", str(vid).lower()).strip("-")[:37] or "x"
     return s if s.startswith("vc-") else "vc-" + s
 
@@ -1069,7 +1079,7 @@ def main():
         for vc in cfg.get("vcenters", []):
             vid = str(vc.get("id") or "")
             if _UPD_ID.match(vid) or re.match(r"^[A-Za-z0-9._:-]{1,80}$", vid):
-                print("\t".join([vid, str(vc.get("host") or "?").replace("\t", " "), "proxmox" if vc.get("type") == "proxmox" else "vcenter", split_slug(vid)]))
+                print("\t".join([vid, str(vc.get("host") or "?").replace("\t", " "), "proxmox" if vc.get("type") == "proxmox" else "vcenter", split_slug(vid, vc.get("host"))]))
         return
 
     if not (args.once or args.dry_run or args.local):

@@ -617,7 +617,7 @@ choose_mode() {  # in ra docker | service
 split_on() {
   [ "$(mode_of portal)" = docker ] || { err "Chi tach duoc khi agent gui web admin chay bang Docker"; return 1; }
   docker image inspect "$IMAGE" >/dev/null 2>&1 || (cd "$HERE" && dc build) || { err "Khong build duoc image"; return 1; }
-  local list line id host typ slug envk n=0 skip="" seen=" "
+  local list line id host typ slug envk oldk v i n=0 skip="" seen=" "
   local e; e="$(mktemp)"
   list="$(cd "$HERE" && dc run --rm -T --no-deps agent --list-vcenters 2>"$e")" || { err "Khong lay duoc danh sach vCenter tu web admin: $(tail -3 "$e")"; rm -f "$e"; return 1; }
   rm -f "$e"
@@ -627,10 +627,19 @@ split_on() {
     echo "# Moi vCenter / Proxmox 1 container. Gioi han rieng: VC_<TEN>_MEM / VC_<TEN>_CPUS trong .env (web admin: chip RAM -> Ap dung)"
     echo "services:"
     while IFS=$'\t' read -r id host typ slug; do
-      [[ "$id" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] && [[ "$slug" =~ ^vc-[a-z0-9-]{1,40}$ ]] || continue
-      while [[ "$seen" == *" $slug "* ]]; do slug="${slug:0:37}-$((n + 2))"; done
+      [[ "$id" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] && [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || continue
+      [[ "$slug" =~ ^(next|influx|web|portal|collector)$ ]] && slug="vc-$slug"
+      v="$slug"; i=2; while [[ "$seen" == *" $slug "* ]]; do slug="${v:0:37}-$i"; i=$((i + 1)); done  # trung ten: pool16-2
       seen="$seen$slug "; n=$((n + 1)); skip="${skip:+$skip,}$id"
-      envk="$(echo "$slug" | tr 'a-z-' 'A-Z_')"
+      envk="VC_$(echo "${slug#vc-}" | tr 'a-z-' 'A-Z_')"
+      # ban <= 1.5.8 dat ten vc-<id>: giu gioi han RAM / CPU da dat cho vCenter nay
+      oldk="$(echo "$id" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-//; s/-$//' | cut -c1-37)"; oldk="VC_$(echo "${oldk#vc-}" | tr 'a-z-' 'A-Z_')"
+      if [ "$oldk" != "$envk" ] && [ -f "$HERE/.env" ]; then
+        for v in MEM CPUS; do
+          grep -q "^${envk}_$v=" "$HERE/.env" || ! grep -q "^${oldk}_$v=" "$HERE/.env" \
+            || setenv "$HERE/.env" "${envk}_$v" "$(sed -n "s/^${oldk}_$v=//p" "$HERE/.env" | tail -1)"
+        done
+      fi
       install -d -o 10001 -m 755 "$HERE/data/$slug"
       cat <<EOF
   $slug:   # $typ $host
@@ -660,7 +669,7 @@ EOF
   [ "$n" -gt 0 ] || { rm -f "$SPLIT_COMPOSE.tmp"; err "Khong co vCenter hop le de tach"; return 1; }
   mv -f "$SPLIT_COMPOSE.tmp" "$SPLIT_COMPOSE"
   (cd "$HERE" && dc up -d --remove-orphans) || { err "docker compose loi - gop lai"; rm -f "$SPLIT_COMPOSE"; (cd "$HERE" && dc up -d --remove-orphans); return 1; }
-  ok "Da tach $n vCenter / Proxmox, moi cai 1 container (vm-monitor-agent-vc-...). vCenter them sau tren web: container chinh doc, chay lai --split de tach."
+  ok "Da tach $n vCenter / Proxmox, moi cai 1 container (vm-monitor-agent-<ten vCenter / Proxmox>). vCenter them sau tren web: container chinh doc, chay lai --split de tach."
 }
 split_off() {
   [ -f "$SPLIT_COMPOSE" ] || { ok "Chua tach - agent dang chay 1 container"; return 0; }

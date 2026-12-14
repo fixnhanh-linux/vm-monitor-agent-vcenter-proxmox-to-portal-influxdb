@@ -11,7 +11,7 @@
 #   phai chua co), chay setup.sh --upgrade tu thu muc moi; agent khong chay lai duoc -> chuyen ve thu muc cu.
 # Hoac "res <id> web|influx <RAM>m <CPU>" (agent 1.4.8+): doi gioi han RAM / CPU cua container bang docker update
 #   NGAY TREN CONTAINER DANG CHAY (khong khoi dong lai, agent van lay / day so lieu), roi ghi vao .env de giu khi cap nhat.
-# Hoac "res <id> vc-<ten> <RAM>m <CPU>" (1.5.3+): nhu tren cho 1 container rieng cua 1 vCenter (vm-monitor-agent-vc-<ten>).
+# Hoac "res <id> <ten> <RAM>m <CPU>" (1.5.3+): nhu tren cho 1 container rieng cua 1 vCenter (vm-monitor-agent-<ten>, vd pool16 / vc-<id> ban cu).
 # Hoac "split <id> on|off" (1.5.3+): setup.sh --split / --unsplit (moi vCenter / Proxmox 1 container, hoac gop lai).
 # Quan ly tu web (1.5.6+): "ctl <id> restart|stop|start <container / service>", "logs <id> <container / service> <so dong>",
 #   "uninstall <id> portal|influx|all keep|purge", "switch <id> portal|influx docker|service", "export <id>" (xuat cau hinh
@@ -44,7 +44,7 @@ inventory() {
     for pj in vm-monitor-agent vm-monitor-influx-agent; do
       while IFS=$'\t' read -r n st status svc; do
         [ -n "$n" ] || continue
-        case "$n" in *-next) kind=next ;; vm-monitor-influx-agent) kind=influx ;; vm-monitor-agent) kind=portal ;; vm-monitor-agent-vc-*) kind="${n#vm-monitor-agent-}" ;; *) kind="$svc" ;; esac
+        case "$n" in *-next) kind=next ;; vm-monitor-influx-agent) kind=influx ;; vm-monitor-agent) kind=portal ;; vm-monitor-agent-*) kind="${n#vm-monitor-agent-}" ;; *) kind="$svc" ;; esac
         read -r started lim ncpu rs <<<"$(docker inspect -f '{{.State.StartedAt}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.RestartCount}}' "$n" 2>/dev/null)"
         out+=("{\"name\":$(jstr "$n"),\"type\":\"docker\",\"kind\":$(jstr "$kind"),\"state\":$(jstr "$st"),\"status\":$(jstr "$status"),\"started\":$(jstr "$started"),\"memUsed\":${MEMU[$n]:-0},\"memLimit\":${lim:-0},\"cpu\":${CPUP[$n]:-0},\"cpuLimit\":$(awk -v c="${ncpu:-0}" 'BEGIN{printf "%.2f", c/1e9}'),\"restarts\":${rs:-0}}")
       done < <(docker ps -a --filter "label=com.docker.compose.project=$pj" --format '{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Label "com.docker.compose.service"}}' 2>/dev/null)
@@ -104,7 +104,7 @@ case "$TAG" in ctl|logs|uninstall|switch|export|retire)
     case "$1" in
       vm-monitor-collector) [ "$MP" = service ] && echo service ;;
       vm-monitor-influx-agent) if [ "$MI" = service ]; then echo service; elif [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$1" 2>/dev/null)" = vm-monitor-influx-agent ]; then echo docker; fi ;;
-      vm-monitor-agent|vm-monitor-agent-vc-*) [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$1" 2>/dev/null)" = vm-monitor-agent ] && echo docker ;;
+      vm-monitor-agent|vm-monitor-agent-*) [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$1" 2>/dev/null)" = vm-monitor-agent ] && echo docker ;;
     esac
   }
   sh_msg() { echo "$1" | sed 's/\x1b\[[0-9;]*m//g' | grep -E '✔|✘' | tail -1 | sed 's/^[^A-Za-z]*//'; }
@@ -163,7 +163,7 @@ if [ "$TAG" = split ]; then
 fi
 if [ "$TAG" = res ]; then
   TAG=""
-  if [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" =~ ^(web|influx|vc-[a-z0-9-]{1,40})$ ]] && [[ "$A4" =~ ^[0-9]{3,5}m$ ]] && [[ "$A5" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]]; then
+  if [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] && ! [[ "$A3" =~ ^(next|portal|collector)$ ]] && [[ "$A4" =~ ^[0-9]{3,5}m$ ]] && [[ "$A5" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]]; then
     RES="$A3 $A4 $A5"
   else RID=""; status failed "Yeu cau doi gioi han khong hop le"; exit 1; fi
 fi
@@ -201,7 +201,7 @@ if [ -n "$RES" ]; then
   case "$KIND" in
     web) K=portal N=vm-monitor-agent VM=AGENT_MEM VC=AGENT_CPUS ;;
     influx) K=influx N=vm-monitor-influx-agent VM=INFLUX_AGENT_MEM VC=INFLUX_AGENT_CPUS ;;
-    *) K=portal N="vm-monitor-agent-$KIND" P="$(echo "$KIND" | tr 'a-z-' 'A-Z_')"; VM="${P}_MEM" VC="${P}_CPUS"
+    *) K=portal N="vm-monitor-agent-$KIND" P="VC_$(echo "${KIND#vc-}" | tr 'a-z-' 'A-Z_')"; VM="${P}_MEM" VC="${P}_CPUS"  # nhu setup.sh --split
        [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$N" 2>/dev/null)" = vm-monitor-agent ] \
          || { status failed "Khong co container $N cua agent nay (da gop lai?)"; exit 1; } ;;
   esac
