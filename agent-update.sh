@@ -86,7 +86,7 @@ status() {  # status state "message"
 LINE=""
 for f in "${REQS[@]}"; do
   [ -e "$f" ] || [ -L "$f" ] || continue
-  if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -c %s "$f")" -le 256 ] && [ -z "$LINE" ]; then LINE="$(head -c 256 "$f")"; fi
+  if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -c %s "$f")" -le 600 ] && [ -z "$LINE" ]; then LINE="$(head -c 600 "$f")"; fi
   rm -f "$f"
 done
 [ -n "$LINE" ] || { echo "Khong co yeu cau hop le"; exit 0; }
@@ -111,6 +111,24 @@ case "$TAG" in ctl|logs|uninstall|switch|export|retire)
   case "$K" in
     ctl)
       [[ "$A3" =~ ^(restart|stop|start)$ ]] || { status failed "Thao tac khong hop le"; exit 1; }
+      if [ "$A3" = restart ] && [ "$A4" = all ]; then  # 1.6.13+: khoi dong lai moi container / service dang chay cua agent, agent bao ve web sau cung
+        L=() LAST=() BAD=""
+        if command -v docker >/dev/null 2>&1; then
+          for pj in vm-monitor-agent vm-monitor-influx-agent; do
+            while read -r n; do case "$n" in ""|*-next) ;; vm-monitor-agent|vm-monitor-influx-agent) LAST+=("d:$n") ;; *) L+=("d:$n") ;; esac
+            done < <(docker ps --filter "label=com.docker.compose.project=$pj" --format '{{.Names}}' 2>/dev/null)
+          done
+        fi
+        for s in vm-monitor-influx-agent vm-monitor-collector; do [ -f "/etc/systemd/system/$s.service" ] && systemctl is-active -q "$s" && LAST+=("s:$s"); done
+        [ "${#L[@]}" -gt 0 ] || [ "${#LAST[@]}" -gt 0 ] || { status failed "Khong co container / service nao dang chay"; exit 1; }
+        status running "Dang khoi dong lai $(( ${#L[@]} + ${#LAST[@]} )) container / service"
+        for x in "${L[@]}" "${LAST[@]}"; do
+          if [ "${x%%:*}" = d ]; then docker restart -t 30 "${x#*:}" >/dev/null 2>&1 || BAD="$BAD ${x#*:}"; else systemctl restart "${x#*:}" 2>/dev/null || BAD="$BAD ${x#*:}"; fi
+        done
+        inventory
+        [ -z "$BAD" ] && { status ok "Da khoi dong lai $(( ${#L[@]} + ${#LAST[@]} )) container / service"; exit 0; }
+        status failed "Khoi dong lai loi:$BAD"; exit 1
+      fi
       TT="$(target_type "$A4")"; [ -n "$TT" ] || { status failed "$A4 khong phai container / service cua agent nay"; exit 1; }
       if [ "$A3" = stop ] && { [ "$A4" = vm-monitor-agent ] || [ "$A4" = vm-monitor-collector ] || { [ "$A4" = vm-monitor-influx-agent ] && [ -z "$MP" ]; }; }; then
         status failed "$A4 la agent bao trang thai ve web - dung thi web mat ket noi (khong bat lai tu web duoc). Dung Khoi dong lai, hoac Go agent"; exit 1
@@ -163,7 +181,10 @@ if [ "$TAG" = split ]; then
 fi
 if [ "$TAG" = res ]; then
   TAG=""
-  if [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] && ! [[ "$A3" =~ ^(next|portal|collector)$ ]] && [[ "$A4" =~ ^[0-9]{3,5}m$ ]] && [[ "$A5" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]]; then
+  R1='[a-z0-9][a-z0-9-]{0,39}:[0-9]{3,5}m:[0-9]{1,2}(\.[0-9]{1,2})?'
+  if [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" == *:* ]] && [[ "$A3" =~ ^$R1(,$R1){0,9}$ ]]; then
+    RES="$A3"  # 1.6.13+: nhieu container "kind:mem:cpus,kind:mem:cpus"
+  elif [[ "$RID" =~ ^[A-Za-z0-9_-]{1,40}$ ]] && [[ "$A3" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] && ! [[ "$A3" =~ ^(next|portal|collector)$ ]] && [[ "$A4" =~ ^[0-9]{3,5}m$ ]] && [[ "$A5" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]]; then
     RES="$A3 $A4 $A5"
   else RID=""; status failed "Yeu cau doi gioi han khong hop le"; exit 1; fi
 fi
@@ -195,36 +216,49 @@ healthy() {  # cac agent da cai deu dang chay va chay dung ban $TAG
 }
 
 # ---------- doi gioi han container (khong khoi dong lai) ----------
-if [ -n "$RES" ]; then
-  TAG="$FROM"
-  read -r KIND MEM CPUS <<<"$RES"
+res_one() {  # res_one KIND MEM CPUS -> 0 + RMSG, hoac 1 + RMSG (loi)
+  local KIND="$1" MEM="$2" CPUS="$3" K N P VM VC MB NCPU USED OUT E
   case "$KIND" in
     web) K=portal N=vm-monitor-agent VM=AGENT_MEM VC=AGENT_CPUS ;;
     influx) K=influx N=vm-monitor-influx-agent VM=INFLUX_AGENT_MEM VC=INFLUX_AGENT_CPUS ;;
     *) K=portal N="vm-monitor-agent-$KIND" P="VC_$(echo "${KIND#vc-}" | tr 'a-z-' 'A-Z_')"; VM="${P}_MEM" VC="${P}_CPUS"  # nhu setup.sh --split
        [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$N" 2>/dev/null)" = vm-monitor-agent ] \
-         || { status failed "Khong co container $N cua agent nay (da gop lai?)"; exit 1; } ;;
+         || { RMSG="Khong co container $N cua agent nay (da gop lai?)"; return 1; } ;;
   esac
-  [ "$(cat "/etc/vm-monitor-agent/mode-$K" 2>/dev/null)" = docker ] || { status failed "$N khong chay bang Docker - khong co gioi han container de doi"; exit 1; }
+  [ "$(cat "/etc/vm-monitor-agent/mode-$K" 2>/dev/null)" = docker ] || { RMSG="$N khong chay bang Docker - khong co gioi han container de doi"; return 1; }
   MB="${MEM%m}"
-  [ "$MB" -ge 128 ] && [ "$MB" -le 65536 ] || { status failed "RAM phai tu 128m den 65536m"; exit 1; }
+  [ "$MB" -ge 128 ] && [ "$MB" -le 65536 ] || { RMSG="$N: RAM phai tu 128m den 65536m"; return 1; }
   NCPU="$(nproc 2>/dev/null || echo 1)"
-  awk -v c="$CPUS" -v n="$NCPU" 'BEGIN { exit !(c >= 0.25 && c <= n) }' || { status failed "CPU phai tu 0.25 den $NCPU (so nhan cua may)"; exit 1; }
-  [ "$(docker inspect -f '{{.State.Running}}' "$N" 2>/dev/null)" = true ] || { status failed "$N khong chay"; exit 1; }
+  awk -v c="$CPUS" -v n="$NCPU" 'BEGIN { exit !(c >= 0.25 && c <= n) }' || { RMSG="$N: CPU phai tu 0.25 den $NCPU (so nhan cua may)"; return 1; }
+  [ "$(docker inspect -f '{{.State.Running}}' "$N" 2>/dev/null)" = true ] || { RMSG="$N khong chay"; return 1; }
   # RAM dang dung (cgroup v2 / v1, tru page cache): khong ha gioi han xuong sat muc dang dung (container se bi tat vi het RAM)
   USED="$(docker exec "$N" sh -c 'if [ -f /sys/fs/cgroup/memory.current ]; then c=$(cat /sys/fs/cgroup/memory.current); i=$(sed -n "s/^inactive_file //p" /sys/fs/cgroup/memory.stat); else c=$(cat /sys/fs/cgroup/memory/memory.usage_in_bytes); i=$(sed -n "s/^total_inactive_file //p" /sys/fs/cgroup/memory/memory.stat); fi; echo $(( c - ${i:-0} ))' 2>/dev/null)"
   [[ "$USED" =~ ^[0-9]+$ ]] || USED=0
   if [ $(( MB * 1048576 )) -lt $(( USED * 13 / 10 )) ]; then
-    status failed "RAM $MEM qua thap: container dang dung $(( USED / 1048576 )) MB (can it nhat 1,3 lan) - khong doi"; exit 1
+    RMSG="$N: RAM $MEM qua thap, container dang dung $(( USED / 1048576 )) MB (can it nhat 1,3 lan) - khong doi"; return 1
   fi
-  status running "Dang doi gioi han $N: RAM $MEM, CPU $CPUS"
-  OUT="$(docker update --memory "$MEM" --memory-swap "$(( MB * 2 ))m" --cpus "$CPUS" "$N" 2>&1)" \
-    || { status failed "docker update loi: $OUT"; exit 1; }
+  OUT="$(docker update --memory "$MEM" --memory-swap "$(( MB * 2 ))m" --cpus "$CPUS" "$N" 2>&1)" || { RMSG="$N: docker update loi: $OUT"; return 1; }
   # giu khi cap nhat agent / tao lai container: compose doc $VM / $VC tu .env canh docker-compose.yml
   E="$HERE/.env"; touch "$E"
   sed -i "/^$VM=/d;/^$VC=/d" "$E" && printf '%s=%s\n%s=%s\n' "$VM" "$MEM" "$VC" "$CPUS" >> "$E"
   case "$KIND" in web|influx) echo "$CPUS $MEM" > "$(dirname "$CONF")/limits-$K" ;; esac  # setup.sh lay lam mac dinh khi chay lai
-  status ok "Da doi gioi han $N: RAM $MEM, CPU $CPUS (khong khoi dong lai, agent van chay); da luu vao .env"
+  RMSG="$N: RAM $MEM, CPU $CPUS"; return 0
+}
+if [ -n "$RES" ]; then
+  TAG="$FROM"
+  if [[ "$RES" == *:* ]]; then  # nhieu container
+    OKS=() ERRS=()
+    IFS=, read -ra ITEMS <<<"$RES"
+    status running "Dang doi gioi han ${#ITEMS[@]} container"
+    for it in "${ITEMS[@]}"; do IFS=: read -r a b c <<<"$it"; if res_one "$a" "$b" "$c"; then OKS+=("$RMSG"); else ERRS+=("$RMSG"); fi; done
+    inventory
+    [ "${#ERRS[@]}" = 0 ] && { status ok "Da doi gioi han ${#OKS[@]} container (khong khoi dong lai); da luu vao .env"; exit 0; }
+    status failed "Doi duoc ${#OKS[@]}/${#ITEMS[@]} container. Loi: $(IFS=';'; echo "${ERRS[*]}")"; exit 1
+  fi
+  read -r KIND MEM CPUS <<<"$RES"
+  status running "Dang doi gioi han $KIND: RAM $MEM, CPU $CPUS"
+  res_one "$KIND" "$MEM" "$CPUS" || { status failed "$RMSG"; exit 1; }
+  status ok "Da doi gioi han $RMSG (khong khoi dong lai, agent van chay); da luu vao .env"
   exit 0
 fi
 

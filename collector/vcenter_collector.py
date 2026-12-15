@@ -34,7 +34,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.6.12"
+AGENT_VERSION = "1.6.13"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -125,11 +125,12 @@ UPD_REQUEST = os.environ.get("VMMON_UPDATE_REQUEST") or ("/app/data/update-reque
 UPD_STATUS = os.environ.get("VMMON_UPDATE_STATUS") or ("/app/update/status.json" if UPD_DOCKER else "/var/lib/vm-monitor-agent-update/status.json")
 _UPD_TAG = re.compile(r"^v\d{1,3}\.\d{1,3}\.\d{1,4}$")
 _UPD_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
-_UPD_RES = re.compile(r"^(web|influx|[a-z0-9][a-z0-9-]{0,39}) [0-9]{3,5}m [0-9]{1,2}(\.[0-9]{1,2})?$")  # doi gioi han container: "web 768m 1.5"
+_RES1 = r"(web|influx|[a-z0-9][a-z0-9-]{0,39}) [0-9]{3,5}m [0-9]{1,2}(\.[0-9]{1,2})?"
+_UPD_RES = re.compile(r"^" + _RES1 + r"(," + _RES1 + r"){0,9}$")  # doi gioi han container: "web 768m 1.5" (1.6.13+: nhieu container, cach nhau dau phay)
 _UPD_DIR = re.compile(r"^/(opt|home|srv)(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,4}$")  # chuyen thu muc agent: chi cac thu muc nay
 # quan ly tu web (1.5.6+): khoi dong lai / dung / chay / xem log tung container / service cua agent, go agent, doi kieu cai,
 # xuat cau hinh de chuyen sang may khac, may cu tu go khi may moi da chay
-_UPD_CTL = re.compile(r"^(restart|stop|start|logs) (vm-monitor-agent(-[a-z0-9][a-z0-9-]{0,39})?|vm-monitor-influx-agent|vm-monitor-collector)$")
+_UPD_CTL = re.compile(r"^((restart|stop|start|logs) (vm-monitor-agent(-[a-z0-9][a-z0-9-]{0,39})?|vm-monitor-influx-agent|vm-monitor-collector)|restart all)$")
 _UPD_UNINST = re.compile(r"^(portal|influx|all) (keep|purge)$")
 _UPD_SWITCH = re.compile(r"^(portal|influx) (docker|service)$")
 AGENT_ID = os.environ.get("VMMON_AGENT_ID", "").strip()[:40]  # setup.sh ghi khi cai: phan biet may cu / may moi khi chuyen collector
@@ -341,7 +342,7 @@ def handle_update(cfg):
     st = update_status()
     if not st["canUpdate"] or (st.get("update") or {}).get("id") == rid:
         return  # chưa cài bộ cập nhật, hoặc yêu cầu này đã xử lý
-    line = f"{mg}\n" if mg else f"split {rid} {split}\n" if split else f"res {rid} {res}\n" if res else f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
+    line = f"{mg}\n" if mg else f"split {rid} {split}\n" if split else f"res {rid} {res.replace(' ', ':')}\n" if "," in res else f"res {rid} {res}\n" if res else f"move {rid} {move}\n" if move else f"{tag} {rid}\n"
     try:
         with open(UPD_REQUEST, encoding="utf-8") as f:
             if f.read() == line:
