@@ -27,6 +27,33 @@ AGENT_REFRESH = 300      # giây: đọc lại ổ đĩa / IP qua guest agent
 AGENT_RETRY = 3600       # VM không có / không cho phép guest agent: thử lại sau 1 giờ
 TOPOLOGY_REFRESH = 600
 
+# Mount không phải ổ thật: lớp container (docker/podman/k8s), snap, hệ thống ảo
+SKIP_MOUNT_PREFIX = ("/var/lib/docker", "/var/lib/containers", "/var/lib/kubelet", "/var/lib/rancher",
+                     "/var/lib/lxd", "/var/lib/snapd", "/snap", "/var/snap", "/run", "/proc", "/sys", "/dev",
+                     "/boot/efi", "/var/lib/rkt")
+
+
+def clean_mounts(mounts):
+    """Chỉ giữ ổ chính + ổ phụ thật:
+    - bỏ mount của docker / k8s / snap / /run ...
+    - bỏ mount bind (cùng ổ gắn nhiều chỗ: total + used trùng nhau) - giữ đường dẫn ngắn nhất
+    - ổ chính (/ hoặc C:) đứng đầu, ổ phụ xếp theo tên."""
+    out, seen = [], {}
+    for m in sorted(mounts or [], key=lambda x: (len(str(x.get("mount") or "")), str(x.get("mount") or ""))):
+        p = str(m.get("mount") or "")
+        if p != "/" and any(p == s or p.startswith(s + "/") for s in SKIP_MOUNT_PREFIX):
+            continue
+        key = (m.get("total"), m.get("used"))
+        if key in seen:
+            continue
+        seen[key] = p
+        out.append(m)
+
+    def main_first(x):
+        p = str(x.get("mount") or "").upper()
+        return (0 if p in ("/", "C:\\", "C:") else 1, p)
+    return sorted(out, key=main_first)
+
 
 class AuthError(Exception):
     pass
@@ -208,7 +235,7 @@ class ProxmoxCollector:
         elif det.get("mem"):
             maxmem, mem_used, mem_src = det["mem"]["total"], det["mem"]["used"], "balloon"
         a = (self.agent.get(r["vmid"]) or {}) if kind == "qemu" else {}
-        mounts = list(a.get("mounts") or [])
+        mounts = clean_mounts(a.get("mounts"))
         disk_src = "agent" if mounts else "proxmox"
         if kind == "lxc" and r.get("maxdisk"):
             mounts = [{"mount": "/", "total": r["maxdisk"], "used": r.get("disk") or 0,

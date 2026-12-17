@@ -34,7 +34,7 @@ import urllib.request
 from pathlib import Path
 
 # phiên bản agent = bản phát hành của repo agent (web admin so với bản mới nhất để báo "Cần cập nhật")
-AGENT_VERSION = "1.6.13"
+AGENT_VERSION = "1.6.14"
 # Chống treo: mỗi lệnh gọi vCenter chờ tối đa VC_TIMEOUT giây; luồng một vCenter kẹt quá STALL_SECONDS
 # (hoặc chết bất thường) thì agent tự khởi động lại riêng luồng đó, các vCenter khác chạy tiếp.
 VC_TIMEOUT = int(os.environ.get("VC_TIMEOUT") or 120)
@@ -48,7 +48,7 @@ try:
 except ImportError:
     sys.exit("Thiếu thư viện pyVmomi. Cài bằng:  pip install pyvmomi")
 from guest_df import GuestDiskReader
-from proxmox_collector import ProxmoxCollector
+from proxmox_collector import ProxmoxCollector, clean_mounts
 
 COUNTERS = {
     "cpu": "cpu.usage.average",            # đơn vị 1/100 %
@@ -697,6 +697,7 @@ class Collector:
                 used = d.capacity - d.freeSpace
                 mounts.append({"mount": d.diskPath, "total": d.capacity, "used": used,
                                "percent": round(used / d.capacity * 100, 1)})
+        mounts = clean_mounts(mounts)
         d_total = sum(m["total"] for m in mounts)
         d_used = sum(m["used"] for m in mounts)
         d_avail = sum(m.get("avail", m["total"] - m["used"]) for m in mounts)
