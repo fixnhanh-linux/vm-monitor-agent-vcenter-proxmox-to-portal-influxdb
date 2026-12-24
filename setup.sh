@@ -317,15 +317,27 @@ roll_ready() {  # roll_ready <container> <giay>: 0 = san sang, 1 = het gio, 2 = 
   done
   return 1
 }
+drop_containers() {  # drop_containers <project> [service]: go container compose cua agent (ke ca cai v1 da doi ten <ma>_<ten>), tru container tam
+  local ids; ids="$(docker ps -aq --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.oneoff=False" ${2:+--filter "label=com.docker.compose.service=$2"})"
+  [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || true
+}
+roll_up() {  # compose up 1 service; loi (docker-compose v1 khong tao lai duoc container) -> go container cu, tao moi
+  local svc=$1 cn=$2 fr="$3" pj=vm-monitor-agent
+  dc ${CF[@]+"${CF[@]}"} up -d --no-build $fr "$svc" && return 0
+  [ "$cn" = vm-monitor-influx-agent ] && pj=vm-monitor-influx-agent
+  warn "docker compose khong tao lai duoc $cn - go container cu roi tao moi"
+  drop_containers "$pj" "$svc"
+  dc ${CF[@]+"${CF[@]}"} up -d --no-build "$svc"
+}
 roll_one() {  # roll_one <service> <container> [co --force-recreate]   (file compose: mang CF)
   local svc=$1 cn=$2 fr="${3:-}" nx="$2-next" r
   docker rm -f "$nx" >/dev/null 2>&1 || true
   if [ -n "${NO_ROLL:-}" ] || [ "$(docker inspect -f '{{.State.Running}}' "$cn" 2>/dev/null)" != true ]; then
-    dc ${CF[@]+"${CF[@]}"} up -d --no-build $fr "$svc"; return
+    roll_up "$svc" "$cn" "$fr"; return
   fi
   echo "  $cn: chay ban moi song song ($nx), cho vong doc dau gui xong..."
   if ! dc ${CF[@]+"${CF[@]}"} run -d --no-deps --name "$nx" -e VMMON_ROLLING=1 "$svc" >/dev/null; then
-    warn "Khong chay duoc container tam - thay thang $cn"; dc ${CF[@]+"${CF[@]}"} up -d --no-build $fr "$svc"; return
+    warn "Khong chay duoc container tam - thay thang $cn"; roll_up "$svc" "$cn" "$fr"; return
   fi
   roll_ready "$nx" "$ROLL_WAIT"; r=$?
   if [ "$r" = 2 ]; then
@@ -335,7 +347,7 @@ roll_one() {  # roll_one <service> <container> [co --force-recreate]   (file com
     return 1
   fi
   [ "$r" = 1 ] && warn "$nx chua bao san sang sau ${ROLL_WAIT}s (vCenter cham / khong vao duoc?) - van thay $cn"
-  if ! dc ${CF[@]+"${CF[@]}"} up -d --no-build $fr "$svc"; then docker rm -f "$nx" >/dev/null 2>&1; return 1; fi
+  if ! roll_up "$svc" "$cn" "$fr"; then docker rm -f "$nx" >/dev/null 2>&1; return 1; fi
   if [ "$r" = 0 ]; then
     roll_ready "$cn" "$ROLL_WAIT"; [ $? = 0 ] || warn "$cn moi chua bao san sang sau ${ROLL_WAIT}s - van dung container tam"
   fi
@@ -614,6 +626,35 @@ choose_mode() {  # in ra docker | service
 # Lay danh sach vCenter web admin giao cho API key nay, sinh docker-compose.split.yml: moi vCenter 1 service
 # (gioi han RAM / CPU rieng: VC_<TEN>_MEM / VC_<TEN>_CPUS trong .env), container chinh bo qua cac vCenter da tach
 # (vCenter them moi tren web van do container chinh doc cho den khi tach lai). Gop lai: sudo ./setup.sh --unsplit
+# compose up agent web (kem cac container rieng). Trung ten voi container cu ma compose khong nhan la cua minh
+# (tung chay docker compose up bang tay / project ten khac): go container cu do roi chay lai 1 lan. Cau hinh nam trong .env, khong mat.
+UP_ERR=""
+portal_up() {
+  local out rc n wd names tk
+  out="$(cd "$HERE" && dc up -d --remove-orphans 2>&1)"; rc=$?; printf '%s\n' "$out"
+  [ "$rc" = 0 ] && return 0
+  names="$(printf '%s\n' "$out" | grep -oE '/vm-monitor-agent[a-z0-9-]*"? is already in use' | grep -oE 'vm-monitor-agent[a-z0-9-]*' | sort -u)"
+  UP_ERR="$(printf '%s\n' "$out" | grep -iE 'error|conflict' | grep -v 'Encountered errors' | tail -1 | cut -c1-160)"
+  if [ -z "$names" ]; then
+    # docker-compose v1 + Docker moi: tao lai container thi dung + doi ten cai cu roi loi ('ContainerConfig') -> agent chet han.
+    # Go container cua agent nay (tim theo nhan project) roi tao moi; cau hinh o .env, log o ./data nen khong mat.
+    printf '%s\n' "$out" | grep -q ContainerConfig || [ "$(docker inspect -f '{{.State.Running}}' vm-monitor-agent 2>/dev/null)" != true ] || return 1
+    warn "docker compose khong tao lai duoc container - go container cu roi tao moi"
+    drop_containers vm-monitor-agent
+  fi
+  for n in $names; do
+    wd="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$n" 2>/dev/null)"
+    if [ -n "$wd" ] && [ "$wd" != "$HERE" ] && [ -f "$wd/.env" ]; then
+      tk="$(getenv "$wd/.env" MONITOR_TOKEN)"
+      [ -z "$tk" ] || [ "$tk" = "$(getenv "$HERE/.env" MONITOR_TOKEN)" ] || { UP_ERR="$n la agent khac (API key khac) o $wd - khong tu go"; return 1; }
+    fi
+    warn "Go container cu $n (${wd:-cai tay}) - trung ten, compose khong quan ly"
+    docker rm -f "$n" >/dev/null 2>&1 || true
+  done
+  out="$(cd "$HERE" && dc up -d --remove-orphans 2>&1)"; rc=$?; printf '%s\n' "$out"
+  [ "$rc" = 0 ] && { UP_ERR=""; return 0; }
+  UP_ERR="$(printf '%s\n' "$out" | grep -iE 'error|conflict' | grep -v 'Encountered errors' | tail -1 | cut -c1-160)"; return 1
+}
 split_on() {
   [ "$(mode_of portal)" = docker ] || { err "Chi tach duoc khi agent gui web admin chay bang Docker"; return 1; }
   docker image inspect "$IMAGE" >/dev/null 2>&1 || (cd "$HERE" && dc build) || { err "Khong build duoc image"; return 1; }
@@ -668,13 +709,13 @@ EOF
   } > "$SPLIT_COMPOSE.tmp"
   [ "$n" -gt 0 ] || { rm -f "$SPLIT_COMPOSE.tmp"; err "Khong co vCenter hop le de tach"; return 1; }
   mv -f "$SPLIT_COMPOSE.tmp" "$SPLIT_COMPOSE"
-  (cd "$HERE" && dc up -d --remove-orphans) || { err "docker compose loi - gop lai"; rm -f "$SPLIT_COMPOSE"; (cd "$HERE" && dc up -d --remove-orphans); return 1; }
+  portal_up || { err "docker compose loi - gop lai: $UP_ERR"; rm -f "$SPLIT_COMPOSE"; portal_up; return 1; }
   ok "Da tach $n vCenter / Proxmox, moi cai 1 container (vm-monitor-agent-<ten vCenter / Proxmox>). vCenter them sau tren web: container chinh doc, chay lai --split de tach."
 }
 split_off() {
   [ -f "$SPLIT_COMPOSE" ] || { ok "Chua tach - agent dang chay 1 container"; return 0; }
   rm -f "$SPLIT_COMPOSE"
-  (cd "$HERE" && dc up -d --remove-orphans) || { err "docker compose loi"; return 1; }
+  portal_up || { err "docker compose loi: $UP_ERR"; return 1; }
   ok "Da gop lai: 1 container vm-monitor-agent doc tat ca vCenter / Proxmox"
 }
 
