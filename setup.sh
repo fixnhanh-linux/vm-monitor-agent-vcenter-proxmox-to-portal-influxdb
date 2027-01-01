@@ -239,7 +239,7 @@ EOF
 UPD_ST=/var/lib/vm-monitor-agent-update
 install_updater() {
   [ -d /run/systemd/system ] || { warn "Khong co systemd - bo qua cap nhat agent tu web (cap nhat bang lenh)"; return 0; }
-  # danh sach container / service cua agent cho web (Cai dat -> Collector): 30 giay 1 lan
+  # danh sach container / service cua agent cho web (Cai dat -> Collector (agent)): 30 giay 1 lan
   cat > /etc/systemd/system/vm-monitor-agent-inventory.service <<EOF
 [Unit]
 Description=VM Monitor Agent - danh sach container / service bao len web admin
@@ -419,7 +419,7 @@ old_container() {  # old_container <docker|service> [ten container]
 
 setup_portal() {
   echo; echo "${B}Agent gui ve web admin${N}: vCenter / Proxmox khai bao tren web admin (Cai dat -> vCenter hoac Proxmox), agent tu lay ve."
-  echo "Truoc tien: web admin -> Cai dat -> Collector -> + Them collector cho site o xa -> copy API key."
+  echo "Truoc tien: web admin -> Cai dat -> Collector (agent) -> + Them collector -> copy API key."
   local mode; mode="$(choose_mode portal)" || return
   local envf; [ "$mode" = docker ] && envf="$HERE/.env" || envf="$ETC/portal.env"
   local url key ins name src f
@@ -474,10 +474,10 @@ check_portal() {  # url key insecure
 influx_portal() {  # tuy chon: Influx Agent bao trang thai ve web admin (khong gui so lieu VM)
   local envf="$1" cur purl="" pkey="" pins=0 def=n
   cur="$(getenv "$envf" MONITOR_SERVER)"; [ -n "$cur" ] && def=y
-  if ! yesno "Bao trang thai agent ve web admin (hien trong Cai dat -> Collector)?" "$def"; then
+  if ! yesno "Bao trang thai agent ve web admin (hien trong Cai dat -> Collector (agent))?" "$def"; then
     delenv "$envf" MONITOR_SERVER; delenv "$envf" MONITOR_TOKEN; delenv "$envf" MONITOR_INSECURE; return 0
   fi
-  echo "  Web admin -> Cai dat -> Collector -> + Them collector cho site o xa -> copy API key."
+  echo "  Web admin -> Cai dat -> Collector (agent) -> + Them collector -> copy API key."
   ask purl "Dia chi web admin (vd https://monitor.example.com:3443)" "$cur"; purl="${purl%/}"
   [ -n "$purl" ] || { warn "Thieu dia chi - bo qua bao trang thai"; return 0; }
   if [ -n "$(getenv "$envf" MONITOR_TOKEN)" ]; then ask_secret pkey "API key collector (Enter = giu key cu)" 1 || return 0

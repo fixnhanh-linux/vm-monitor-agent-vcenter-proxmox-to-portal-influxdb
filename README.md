@@ -109,7 +109,7 @@ pveum acl modify / --users monitor@pve --roles VMMonAgent
 
 ### Cách A: API key trên web admin
 
-Web admin → *Cài đặt → Collector → ＋ Thêm collector cho site ở xa* → đặt tên (vd `site-a`) → copy **API key**.
+Web admin → *Cài đặt → Collector (agent) → ＋ Thêm collector* → đặt tên (vd `site-a`) → copy **API key**.
 
 ### Cách B: InfluxDB
 
@@ -247,7 +247,7 @@ MONITOR_INSECURE=0
 ```
 
 **Giao vCenter / Proxmox cho Influx Agent trên web:**
-1. Web admin → *Cài đặt → vCenter / ESXi → ＋ Thêm vCenter / host ESXi*, hoặc *Cài đặt → Proxmox → ＋ Thêm Proxmox*.
+1. Web admin → *Cài đặt → vCenter / ESXi → ＋ Thêm vCenter / ESXi*, hoặc *Cài đặt → Proxmox → ＋ Thêm Proxmox*.
 2. **Chạy bởi collector** = collector của Influx Agent (danh sách ghi rõ *Influx Agent — số liệu vào InfluxDB*).
 3. Điền địa chỉ, tài khoản, mật khẩu, site → Lưu. Khoảng 30 giây sau agent nhận và bắt đầu ghi InfluxDB với tag `site` đúng tên vừa đặt.
 
@@ -512,7 +512,7 @@ Windows chạy nền: log nằm trong `C:\VMMonitorAgent\data`, trạng thái xe
 - **Cách B:** log không có dòng lỗi, và định kỳ có dòng `Đã ghi N dòng`. Trong InfluxDB → *Data Explorer* → bucket `vm-monitor`, thấy các measurement `vsphere_vm_cpu` / `proxmox_vm_cpu` / `vm_agent` là có dữ liệu.
 
 Tag địa chỉ máy: vCenter ghi `vcenter=<địa chỉ vCenter>`. Proxmox (`proxmox_*`) ghi **`proxmox=<địa chỉ Proxmox>`** (từ agent v1.4.1), kèm `vcenter` cùng giá trị để truy vấn / dashboard cũ vẫn chạy. Lọc Proxmox theo `r["proxmox"]` chỉ thấy dữ liệu từ v1.4.1; dữ liệu trước đó lọc theo `r["vcenter"]`.
-- **Cách A:** khoảng 1 phút sau, VM của vCenter xuất hiện trên web admin. Ở *Cài đặt → Collector*, collector hiện đang hoạt động.
+- **Cách A:** khoảng 1 phút sau, VM của vCenter xuất hiện trên web admin. Ở *Cài đặt → Collector (agent)*, collector hiện đang hoạt động.
 
 ## 9. Grafana + truy vấn Flux
 
@@ -559,7 +559,7 @@ Vượt giới hạn RAM thì agent bị khởi động lại tự động (xem 
 
 ## 11. Cập nhật, gỡ cài đặt
 
-**Cập nhật từ web admin (từ v1.4.0, Linux):** web admin v1.2.16+ → *Cài đặt → Collector*: agent cũ hơn bản mới nhất có nút **Cập nhật agent → vX**. Bấm là xong:
+**Cập nhật từ web admin (từ v1.4.0, Linux):** web admin v1.2.16+ → *Cài đặt → Collector (agent)*: agent cũ hơn bản mới nhất có nút **Cập nhật agent → vX**. Bấm là xong:
 
 1. Agent nhận yêu cầu khi lấy cấu hình từ web (mỗi 30 giây), ghi file yêu cầu (agent chạy quyền thấp, chỉ ghi được file này).
 2. Unit `vm-monitor-agent-update.path` (root, menu cài sẵn) thấy file yêu cầu thì chạy `/usr/local/sbin/vm-monitor-agent-update`:
@@ -577,7 +577,7 @@ Cập nhật không hỏi (cài lại + khởi động lại agent đang có, gi
 
 **Đổi tên / chuyển thư mục agent** (v1.4.4+): `mv` thư mục rồi `cd <thư mục mới> && sudo ./setup.sh --upgrade` là xong. Tên project Docker cố định (`vm-monitor-agent`, `vm-monitor-influx-agent`) nên không phụ thuộc tên thư mục; `--upgrade` tự gỡ container cũ trùng tên, ghi lại đường dẫn cho bộ cập nhật từ web, và agent báo thư mục mới lên web admin (cột Máy). Tự chạy compose bằng tay thì thêm `-p vm-monitor-agent` (hoặc `-p vm-monitor-influx-agent` với `docker-compose.influx.yml`).
 
-Từ v1.4.5 đổi thư mục được ngay trên web admin: Cài đặt → Collector → cột Máy → **Đổi** (chỉ dưới `/opt`, `/home`, `/srv`, thư mục mới chưa tồn tại; lỗi thì tự về thư mục cũ).
+Từ v1.4.5 đổi thư mục được ngay trên web admin: Cài đặt → Collector (agent) → cột Máy → **Đổi** (chỉ dưới `/opt`, `/home`, `/srv`, thư mục mới chưa tồn tại; lỗi thì tự về thư mục cũ).
 
 ### Chống treo (v1.4.6)
 
@@ -611,7 +611,7 @@ Agent cài bằng Docker được cập nhật **cuốn chiếu** (bấm **Cập
 
 ### Quản lý agent từ web (v1.5.6)
 
-Trên web admin: **Cài đặt → Collector → nút Quản lý**. Cần agent v1.5.6+ cài trên Linux bằng `setup.sh`, có bộ cập nhật. Máy agent nhận yêu cầu trong khoảng 10–30 giây.
+Trên web admin: **Cài đặt → Collector (agent) → nút Quản lý**. Cần agent v1.5.6+ cài trên Linux bằng `setup.sh`, có bộ cập nhật. Máy agent nhận yêu cầu trong khoảng 10–30 giây.
 
 - **Container / service đang chạy:** danh sách container (chính, tách theo vCenter `vc-*`, Influx Agent) hoặc service systemd, với trạng thái, RAM / CPU so với giới hạn, thời gian chạy và số lần khởi động lại. Danh sách cập nhật 30 giây 1 lần (timer `vm-monitor-agent-inventory`).
 - **Khởi động lại / Dừng / Chạy / Log** từng container hoặc service. Log hiện 200 dòng gần nhất.
@@ -646,7 +646,7 @@ Trên web admin: **Cài đặt → Collector → nút Quản lý**. Cần agent 
 Agent gửi web admin chạy Docker có thể tách để **mỗi vCenter / Proxmox chạy trong 1 container riêng**, mỗi container có giới hạn RAM / CPU riêng. Khi tách, vCenter này chậm, treo hay hết RAM cũng không ảnh hưởng tới các vCenter khác.
 
 - **Mặc định tự tách (web v1.5.7+):** agent gửi web admin chạy Docker (1.5.3+, có bộ cập nhật) được web tự tách mỗi vCenter / Proxmox 1 container riêng, trong khoảng 1 phút sau khi có vCenter. Thêm, xoá hay chuyển vCenter thì container riêng cũng tự tạo hoặc gỡ theo. Bấm **Gộp lại 1 container** thì web giữ gộp và không tự tách nữa; bấm **Tách** để bật lại. Agent chạy service (systemd) không tách được, vẫn chạy chung 1 tiến trình.
-- **Trên web:** Cài đặt → Collector → chip **RAM** → **Tách mỗi vCenter / Proxmox 1 container** (cần agent 1.5.3+ có bộ cập nhật). Trong cùng hộp thoại có nút **Tách lại** (lấy danh sách vCenter mới nhất) và **Gộp lại 1 container**, và mỗi container có ô **Áp dụng** RAM / CPU riêng. Đổi giới hạn không khởi động lại container.
+- **Trên web:** Cài đặt → Collector (agent) → chip **RAM** → **Tách mỗi vCenter / Proxmox 1 container** (cần agent 1.5.3+ có bộ cập nhật). Trong cùng hộp thoại có nút **Tách lại** (lấy danh sách vCenter mới nhất) và **Gộp lại 1 container**, và mỗi container có ô **Áp dụng** RAM / CPU riêng. Đổi giới hạn không khởi động lại container.
 - **Bằng lệnh:** `sudo ./setup.sh --split`, gộp lại bằng `sudo ./setup.sh --unsplit`, hoặc dùng mục **9** trong menu.
 - **Collector dự phòng / HA (web 1.6.5+):** cài thêm agent thứ hai cùng mạng (API key riêng), trên web chọn nó làm *Collector dự phòng* của vCenter. Collector chính im quá 90 giây thì web tự giao vCenter cho agent dự phòng; chính chạy lại ổn định 2 phút thì trả về. Không cần cấu hình gì thêm trên máy agent.
 - **Tên container (1.5.9+):** đặt theo địa chỉ vCenter / Proxmox, ví dụ `pool16.example.lan` → `vm-monitor-agent-pool16`, IP `10.20.0.10` → `vm-monitor-agent-10-20-0-10`; trùng tên thì thêm `-2`, `-3`. Container chính `vm-monitor-agent` vẫn quản lý chung: nhận lệnh cập nhật, đổi giới hạn, tách / gộp từ web. Bản cũ đặt tên `vm-monitor-agent-vc-<mã>`; cập nhật lên 1.5.9 thì container được tạo lại với tên mới, giữ giới hạn RAM / CPU đã đặt (`VC_<TÊN>_MEM` / `VC_<TÊN>_CPUS` trong `.env`).
@@ -655,7 +655,7 @@ Agent gửi web admin chạy Docker có thể tách để **mỗi vCenter / Prox
 
 ### Tài nguyên container (v1.4.7, áp dụng từ web: v1.4.8)
 
-Agent chạy Docker báo lên web admin RAM / CPU đang dùng so với giới hạn của chính container (đọc cgroup, giống `docker stats`). Trên web: Cài đặt → Collector → cột **Máy** → chip **RAM … / …** (vàng ≥ 75%, đỏ ≥ 90%). Bấm vào để xem chi tiết, đề xuất tăng / giảm, chỉnh bằng nút **+ / −** (RAM bước 128 MB, CPU bước 0,5 nhân).
+Agent chạy Docker báo lên web admin RAM / CPU đang dùng so với giới hạn của chính container (đọc cgroup, giống `docker stats`). Trên web: Cài đặt → Collector (agent) → cột **Máy** → chip **RAM … / …** (vàng ≥ 75%, đỏ ≥ 90%). Bấm vào để xem chi tiết, đề xuất tăng / giảm, chỉnh bằng nút **+ / −** (RAM bước 128 MB, CPU bước 0,5 nhân).
 
 **Áp dụng từ web (agent v1.4.8+, cài bằng `setup.sh` có bộ cập nhật):** bấm **Áp dụng**. Bộ cập nhật trên máy agent chạy `docker update` ngay trên container đang chạy — **không khởi động lại**, agent vẫn lấy số liệu và đẩy InfluxDB / web liên tục — rồi ghi vào `.env` và `/etc/vm-monitor-agent/limits-*` để giữ khi cập nhật agent. Bộ cập nhật từ chối nếu RAM mới thấp hơn 1,3 lần RAM đang dùng (tránh container bị tắt vì hết RAM). Web chỉ gửi số RAM / CPU, không gửi lệnh.
 
@@ -668,7 +668,7 @@ Agent cũ hơn: **Copy** lệnh chạy trên máy agent. Lệnh ghi giới hạn
 
 Log Docker tối đa 30 MB (10 MB × 3), `data/collector.log` 5 MB × 3. Agent chạy service (không Docker) không có giới hạn container.
 
-**Agent web + Influx Agent dùng chung API key** (v1.4.3+): web admin chọn agent nào đọc vCenter (Cài đặt → Collector → ô *vCenter của key này do … đọc*). Agent được đặt chạy chờ ghi log một dòng và dừng các vCenter do web giao; agent bản cũ vẫn nhận như trước.
+**Agent web + Influx Agent dùng chung API key** (v1.4.3+): web admin chọn agent nào đọc vCenter (Cài đặt → Collector (agent) → ô *vCenter của key này do … đọc*). Agent được đặt chạy chờ ghi log một dòng và dừng các vCenter do web giao; agent bản cũ vẫn nhận như trước.
 
 **Máy đang chạy bản Docker cũ cài tay** (thư mục `/opt/vm-monitor-agent` có `.env`, `docker-compose.yml`): giải nén bản mới vào thư mục khác (vd `/opt/vm-monitor-agent-vcenter-proxmox-to-portal-influxdb`), chạy `sudo ./setup.sh` → mục 1 → Enter hết. Từ v1.4.2 menu tự lấy địa chỉ web và API key từ `.env` cũ, tự gỡ container cũ `vm-monitor-agent`, và nhận cả `docker-compose` (bản tách rời) lẫn `docker compose`.
 
