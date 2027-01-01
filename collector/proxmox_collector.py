@@ -24,7 +24,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 AGENT_REFRESH = 300      # giây: đọc lại ổ đĩa / IP qua guest agent
-AGENT_RETRY = 3600       # VM không có / không cho phép guest agent: thử lại sau 1 giờ
+AGENT_RETRY = 300        # chưa đọc được guest agent: hỏi lại sau 5 phút
+AGENT_RETRY_SLOW = 900   # đã lỗi liên tục AGENT_SLOW_AFTER lần (VM không cài agent): giãn ra 15 phút
+AGENT_SLOW_AFTER = 12
 TOPOLOGY_REFRESH = 600
 
 # Mount không phải ổ thật: lớp container (docker/podman/k8s), snap, hệ thống ảo
@@ -55,6 +57,23 @@ def clean_mounts(mounts):
     return sorted(out, key=main_first)
 
 
+def agent_reason(e):
+    """Vì sao không đọc được guest agent -> mã ngắn gửi web:
+    perm (token thiếu quyền), off (chưa bật trong Options), down (agent không trả lời), blocked (lệnh bị chặn trong VM), error."""
+    if isinstance(e, AuthError):
+        return "perm"
+    msg = str(getattr(e, "reason", "") or e).lower()
+    if getattr(e, "code", 0) == 403 or "permission" in msg:
+        return "perm"
+    if "no qemu guest agent configured" in msg:
+        return "off"
+    if "disabled" in msg or "not allowed" in msg or "not found" in msg:
+        return "blocked"
+    if "not running" in msg or "timeout" in msg or "timed out" in msg or getattr(e, "code", 0) in (595, 596, 599):
+        return "down"
+    return "error"
+
+
 class AuthError(Exception):
     pass
 
@@ -72,7 +91,7 @@ class ProxmoxCollector:
         self.version = ""
         self.topology_at = 0
         self.prev = {}               # id -> (ts, {netin, netout, diskread, diskwrite})
-        self.agent = {}              # vmid -> {"at": ts, "mounts": [...], "ip": "", "os": "", "ok": bool}
+        self.agent = {}              # vmid -> {"at": ts, "mounts": [...], "ip": "", "os": "", "ok": bool, "why": mã lý do, "fails": số lần lỗi liền}
         self.agent_pool = ThreadPoolExecutor(max_workers=4)  # đọc guest agent chạy nền
         self.agent_pending = set()
         self.status = {"id": cfg.get("id"), "host": cfg["host"], "label": self.label, "state": "connecting",
@@ -173,14 +192,17 @@ class ProxmoxCollector:
                 out["mem"] = {"total": total, "used": total - free}
             agent_flag = cur.get("agent")
         a = self.agent.get(vmid)
-        due = not a or time.time() - a["at"] > (AGENT_REFRESH if a.get("ok") else AGENT_RETRY)
+        wait = AGENT_REFRESH if not a or a.get("ok") else AGENT_RETRY_SLOW if a.get("fails", 0) >= AGENT_SLOW_AFTER else AGENT_RETRY
+        due = not a or time.time() - a["at"] > wait
+        if agent_flag == 0 and not a:
+            out["why"] = "off"
         if due and agent_flag != 0 and vmid not in self.agent_pending:
             self.agent_pending.add(vmid)
             self.agent_pool.submit(self.read_agent, node, vmid)
         return out
 
     def read_agent(self, node, vmid):
-        a = {"at": time.time(), "ok": False, "mounts": [], "ip": "", "os": ""}
+        a = {"at": time.time(), "ok": False, "mounts": [], "ip": "", "os": "", "why": "", "fails": 0}
         try:
             fs = (self.get(f"/nodes/{node}/qemu/{vmid}/agent/get-fsinfo", timeout=15) or {}).get("result") or []
             seen = set()
@@ -192,6 +214,8 @@ class ProxmoxCollector:
                 seen.add(mnt)
                 a["mounts"].append({"mount": mnt, "total": tot, "used": used, "percent": round(used / tot * 100, 1)})
             a["ok"] = True
+            if not clean_mounts(a["mounts"]):
+                a["why"] = "empty"
             try:
                 nets = (self.get(f"/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces", timeout=15) or {}).get("result") or []
                 ips = [ip.get("ip-address") for n in nets if n.get("name") not in ("lo", "Loopback Pseudo-Interface 1")
@@ -202,12 +226,16 @@ class ProxmoxCollector:
                 a["os"] = info.get("pretty-name") or info.get("name") or ""
             except Exception:
                 pass
-        except Exception:
-            pass  # chưa cài / chưa chạy agent, hoặc token thiếu quyền VM.GuestAgent.Audit (PVE 9) / VM.Monitor (PVE 8)
+        except Exception as e:
+            a["why"] = agent_reason(e)
         finally:
             old = self.agent.get(vmid) or {}
             if not a["ok"] and old.get("ok"):  # lỗi tạm thời: giữ số cũ, thử lại sau 5 phút
                 a = {**old, "at": time.time() - AGENT_REFRESH + 60}
+            elif not a["ok"]:
+                a["fails"] = old.get("fails", 0) + 1
+                if a["why"] != old.get("why"):
+                    self.log(f"VM {vmid}: chưa đọc được ổ đĩa qua guest agent ({a['why']}) - hỏi lại mỗi 5 phút")
             self.agent[vmid] = a
             self.agent_pending.discard(vmid)
 
@@ -258,6 +286,7 @@ class ProxmoxCollector:
             "esxiHost": r.get("node", ""),
             "datacenter": self.cluster,
             "diskSource": disk_src,
+            "diskReason": (a.get("why") or det.get("why") or "") if on and not mounts else "",
             "vcenter": self.cfg["host"],
             "folder": r.get("pool") or "",
             "notes": f"{'VM' if kind == 'qemu' else 'CT'} {r['vmid']}",

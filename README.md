@@ -95,6 +95,18 @@ Lệnh cuối in ra **Secret** của token. Secret chỉ hiện 1 lần, lưu l�
 - user = `monitor@pve!portal`
 - mật khẩu = Secret vừa lưu.
 
+Muốn có **ổ đĩa + IP** của VM thì tài khoản phải đọc được QEMU Guest Agent. Web báo "thiếu quyền đọc Guest Agent" thì tạo thêm role (Proxmox 9):
+
+```bash
+pveum role add VMMonAgent --privs VM.GuestAgent.Audit
+```
+
+Proxmox 8 thay bằng `--privs VM.Monitor`. Rồi gán:
+
+```bash
+pveum acl modify / --users monitor@pve --roles VMMonAgent
+```
+
 ### Cách A: API key trên web admin
 
 Web admin → *Cài đặt → vCenter → ＋ Thêm collector cho site ở xa* → đặt tên (vd `site-a`) → copy **API key**.
