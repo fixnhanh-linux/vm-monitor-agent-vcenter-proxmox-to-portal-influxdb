@@ -21,7 +21,7 @@ Bí mật nên để trong biến môi trường, không ghi vào file:
   VCENTER_GUEST_PASSWORD_<SITE>: mật khẩu tài khoản trong VM khi bật guestOps (giống collector)
 
 Kết nối web admin (tuỳ chọn): MONITOR_SERVER + MONITOR_TOKEN (API key collector), MONITOR_INSECURE=1 nếu chứng chỉ tự ký.
-  - báo trạng thái agent về web (Cài đặt → vCenter → Collector), không gửi số liệu VM;
+  - báo trạng thái agent về web (Cài đặt → Collector), không gửi số liệu VM;
   - nhận thêm vCenter / Proxmox gán cho collector này trên web (kể cả mật khẩu), mỗi 30 s — thêm / sửa / xoá ngay trên web.
     Tắt nhận từ web: INFLUX_AGENT_WEB_CONFIG=0.
 """

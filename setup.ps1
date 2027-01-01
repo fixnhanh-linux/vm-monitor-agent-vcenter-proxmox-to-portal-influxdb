@@ -200,8 +200,8 @@ function Test-Portal([string]$url, [string]$key, [bool]$insecure) {
 }
 function Setup-Portal {
     Write-Host ''
-    Write-Host 'Agent gửi về web admin: vCenter / Proxmox khai báo trên web admin (Cài đặt → vCenter), agent tự lấy về.' -ForegroundColor White
-    Write-Host 'Trước tiên: web admin → Cài đặt → vCenter → ＋ Thêm collector cho site ở xa → copy API key.'
+    Write-Host 'Agent gửi về web admin: vCenter / Proxmox khai báo trên web admin (Cài đặt → vCenter / ESXi hoặc Proxmox), agent tự lấy về.' -ForegroundColor White
+    Write-Host 'Trước tiên: web admin → Cài đặt → Collector → ＋ Thêm collector cho site ở xa → copy API key.'
     $mode = Choose-Mode portal
     $envf = Portal-Env $mode
     $url = (Ask 'Địa chỉ web admin (vd https://monitor.congty.vn:3443)' (Get-EnvValue $envf MONITOR_SERVER)).TrimEnd('/')
@@ -226,10 +226,10 @@ function Setup-Portal {
 
 function Influx-Portal([string]$envf) {
     $cur = Get-EnvValue $envf MONITOR_SERVER
-    if (-not (YesNo 'Báo trạng thái agent về web admin (hiện trong Cài đặt → vCenter → Collector)?' $(if ($cur) { 'y' } else { 'n' }))) {
+    if (-not (YesNo 'Báo trạng thái agent về web admin (hiện trong Cài đặt → Collector)?' $(if ($cur) { 'y' } else { 'n' }))) {
         Remove-EnvValue $envf MONITOR_SERVER; Remove-EnvValue $envf MONITOR_TOKEN; Remove-EnvValue $envf MONITOR_INSECURE; return
     }
-    Write-Host '  Web admin → Cài đặt → vCenter → ＋ Thêm collector cho site ở xa → copy API key.'
+    Write-Host '  Web admin → Cài đặt → Collector → ＋ Thêm collector cho site ở xa → copy API key.'
     $url = (Ask 'Địa chỉ web admin (vd https://monitor.example.com:3443)' $cur).TrimEnd('/')
     if (-not $url) { Warn 'Thiếu địa chỉ - bỏ qua báo trạng thái'; return }
     $old = Get-EnvValue $envf MONITOR_TOKEN

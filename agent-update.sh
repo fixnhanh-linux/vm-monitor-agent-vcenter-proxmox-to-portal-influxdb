@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cap nhat VM Monitor Agent theo yeu cau tu web admin (bam "Cap nhat agent" o Cai dat -> vCenter -> Collector).
+# Cap nhat VM Monitor Agent theo yeu cau tu web admin (bam "Cap nhat agent" o Cai dat -> Collector).
 #
 # setup.sh cai file nay vao /usr/local/sbin/vm-monitor-agent-update (root). vm-monitor-agent-update.path thay
 # file yeu cau do agent ghi (agent chay quyen thap, chi ghi duoc file nay) thi chay script:
